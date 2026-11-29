@@ -1,0 +1,59 @@
+package com.example.videoplayer.data
+
+import android.content.Context
+
+enum class PlayStatus { UNWATCHED, IN_PROGRESS, WATCHED }
+
+/** একটি ভিডিওর দেখার অবস্থা: কতটুকু দেখা হয়েছে, শেষ করা হয়েছে কিনা, কখন শেষ চালানো হয়েছে। */
+data class PlaybackInfo(
+    val positionMs: Long,
+    val watched: Boolean,
+    val lastPlayedMs: Long
+) {
+    /** খোলা হলেই (lastPlayedMs > 0) এটি "চলছে" হিসেবে গণ্য হবে। */
+    val status: PlayStatus
+        get() = when {
+            watched -> PlayStatus.WATCHED
+            positionMs > 0 || lastPlayedMs > 0 -> PlayStatus.IN_PROGRESS
+            else -> PlayStatus.UNWATCHED
+        }
+}
+
+/**
+ * প্রতিটি ভিডিওর শেষ দেখার জায়গা ও অবস্থা সেভ রাখে।
+ * শেষের কাছাকাছি (৫ সেকেন্ডের মধ্যে) গেলে ভিডিও Watched হিসেবে চিহ্নিত হয়।
+ */
+class ResumeStore(context: Context) {
+
+    private val prefs = context.getSharedPreferences("playback_state", Context.MODE_PRIVATE)
+
+    fun get(key: String): Long = prefs.getLong("pos_$key", 0L)
+
+    fun info(key: String): PlaybackInfo = PlaybackInfo(
+        positionMs = get(key),
+        watched = prefs.getBoolean("done_$key", false),
+        lastPlayedMs = prefs.getLong("last_$key", 0L)
+    )
+
+    /** ভিডিওতে ক্লিক করে প্লেয়ার খুললেই "দেখা হয়েছে" ধরা হয়; সময় না গেলেও। */
+    fun markOpened(key: String) {
+        prefs.edit().putLong("last_$key", System.currentTimeMillis()).apply()
+    }
+
+    fun save(key: String, positionMs: Long, durationMs: Long) {
+        val nearEnd = durationMs > 0 && positionMs > durationMs - END_THRESHOLD_MS
+        val alreadyWatched = prefs.getBoolean("done_$key", false)
+
+        val editor = prefs.edit()
+            .putLong("pos_$key", if (nearEnd || positionMs <= 0) 0L else positionMs)
+            .putBoolean("done_$key", alreadyWatched || nearEnd)
+        if (positionMs > 0) {
+            editor.putLong("last_$key", System.currentTimeMillis())
+        }
+        editor.apply()
+    }
+
+    private companion object {
+        const val END_THRESHOLD_MS = 5_000L
+    }
+}
