@@ -1,0 +1,99 @@
+package com.example.videoplayer.data
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * ভিডিও portrait (true) না landscape (false), তা আগে থেকে মেপে ফোনে রাখে।
+ * ফোল্ডারে ঢুকলেই সব ভিডিও ব্যাকগ্রাউন্ডে মাপা হয়, তাই player খোলার সময় অপেক্ষা করতে হয় না।
+ * rotation ধরা হয় (ফোনে তোলা portrait ভিডিও সাধারণত 90° ঘোরানো থাকে)।
+ */
+class VideoShapeCache(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("video_shape", Context.MODE_PRIVATE)
+    private val memory = ConcurrentHashMap<String, Boolean>()
+
+    // ফাইল বদলালে (সাইজ আলাদা হলে) আবার মাপা হয়
+    private fun keyOf(item: VideoItem) = "${item.id}_${item.sizeBytes}"
+
+    /** জানা থাকলে true = portrait, false = landscape; না জানা থাকলে null। */
+    fun get(item: VideoItem): Boolean? {
+        val key = keyOf(item)
+        memory[key]?.let { return it }
+        return when (prefs.getString(key, null)) {
+            "p" -> true.also { memory[key] = true }
+            "l" -> false.also { memory[key] = false }
+            else -> null
+        }
+    }
+
+    /** একটি ভিডিও এখনই মাপে (ব্লকিং; IO থ্রেডে ডাকতে হবে) এবং সংরক্ষণ করে। */
+    fun measure(item: VideoItem): Boolean? {
+        val result = measureNow(item) ?: return null
+        memory[keyOf(item)] = result
+        prefs.edit().putString(keyOf(item), if (result) "p" else "l").apply()
+        return result
+    }
+
+    /** তালিকার না-মাপা ভিডিওগুলো একসাথে কয়েকটি করে মাপে। */
+    suspend fun prefetch(items: List<VideoItem>) {
+        val missing = items.filter { get(it) == null }
+        if (missing.isEmpty()) return
+
+        val measured = coroutineScope {
+            val limit = Semaphore(4)
+            missing.map { item ->
+                async(Dispatchers.IO) {
+                    limit.withPermit {
+                        measureNow(item)?.let { item to it }
+                    }
+                }
+            }.awaitAll()
+        }
+
+        // সব ফল একসাথে একবারে সেভ
+        val editor = prefs.edit()
+        measured.filterNotNull().forEach { (item, portrait) ->
+            memory[keyOf(item)] = portrait
+            editor.putString(keyOf(item), if (portrait) "p" else "l")
+        }
+        editor.apply()
+    }
+
+    private fun measureNow(item: VideoItem): Boolean? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(appContext, item.uri)
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull() ?: 0
+            if (w <= 0 || h <= 0) {
+                null
+            } else {
+                val swapped = rotation == 90 || rotation == 270
+                val shownWidth = if (swapped) h else w
+                val shownHeight = if (swapped) w else h
+                shownWidth <= shownHeight
+            }
+        } catch (e: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (e: Exception) {
+                // উপেক্ষা
+            }
+        }
+    }
+}

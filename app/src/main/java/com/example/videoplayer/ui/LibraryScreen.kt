@@ -114,6 +114,7 @@ fun LibraryScreen(
     videos: List<VideoItem>,
     playback: Map<String, PlaybackInfo>,
     onOpenVideo: (VideoItem, List<VideoItem>) -> Unit,
+    onFolderOpened: (List<VideoItem>) -> Unit,
     onRename: (VideoItem, String) -> Unit,
     onDelete: (VideoItem) -> Unit,
     onOpenSettings: () -> Unit
@@ -176,6 +177,12 @@ fun LibraryScreen(
         }
     }
 
+    // ফোল্ডারে ঢুকলেই সেই ফোল্ডারের সব ভিডিওর মাপ ব্যাকগ্রাউন্ডে মাপা শুরু
+    LaunchedEffect(openFolder, videos) {
+        val name = openFolder
+        if (name != null) onFolderOpened(videos.filter { it.folder == name })
+    }
+
     Box(Modifier.fillMaxSize().systemBarsPadding()) {
         // ফোল্ডার খোলা/বন্ধে স্লাইড + ফেড; দুই অবস্থার স্ক্রল আলাদা থাকে
         AnimatedContent(
@@ -186,12 +193,12 @@ fun LibraryScreen(
                 val backward = targetState == null && initialState != null
                 when {
                     forward ->
-                        (slideInHorizontally(tween(280)) { it / 5 } + fadeIn(tween(280))) togetherWith
-                            (slideOutHorizontally(tween(280)) { -it / 5 } + fadeOut(tween(200)))
+                        (slideInHorizontally(smoothTween(280)) { it / 5 } + fadeIn(smoothTween(280))) togetherWith
+                            (slideOutHorizontally(smoothTween(280)) { -it / 5 } + fadeOut(smoothTween(200)))
                     backward ->
-                        (slideInHorizontally(tween(280)) { -it / 5 } + fadeIn(tween(280))) togetherWith
-                            (slideOutHorizontally(tween(280)) { it / 5 } + fadeOut(tween(200)))
-                    else -> fadeIn(tween(200)) togetherWith fadeOut(tween(200))
+                        (slideInHorizontally(smoothTween(280)) { -it / 5 } + fadeIn(smoothTween(280))) togetherWith
+                            (slideOutHorizontally(smoothTween(280)) { it / 5 } + fadeOut(smoothTween(200)))
+                    else -> fadeIn(smoothTween(200)) togetherWith fadeOut(smoothTween(200))
                 }
             },
             label = "folderTransition"
@@ -218,7 +225,7 @@ fun LibraryScreen(
             Crossfade(
                 targetState = layout,
                 modifier = Modifier.fillMaxSize(),
-                animationSpec = tween(220),
+                animationSpec = smoothTween(220),
                 label = "layoutTransition"
             ) { mode ->
                 if (mode == LayoutMode.LIST) {
@@ -236,7 +243,11 @@ fun LibraryScreen(
                                     folder = entry.folder,
                                     highlight = entry.folder.name == lastPlayedFolder,
                                     onClick = { openFolder = entry.folder.name },
-                                    modifier = Modifier.animateItem()
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = smoothTween(250),
+                                        placementSpec = smoothTween(300),
+                                        fadeOutSpec = smoothTween(200)
+                                    )
                                 )
                                 is Entry.VideoEntry -> VideoListItem(
                                     item = entry.item,
@@ -246,7 +257,11 @@ fun LibraryScreen(
                                     onRename = { renameTarget = entry.item },
                                     onDetails = { detailsTarget = entry.item },
                                     onDelete = { deleteTarget = entry.item },
-                                    modifier = Modifier.animateItem()
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = smoothTween(250),
+                                        placementSpec = smoothTween(300),
+                                        fadeOutSpec = smoothTween(200)
+                                    )
                                 )
                             }
                         }
@@ -279,14 +294,22 @@ fun LibraryScreen(
                                             folder = entry.folder,
                                             highlight = entry.folder.name == lastPlayedFolder,
                                             onClick = { openFolder = entry.folder.name },
-                                            modifier = Modifier.animateItem()
+                                            modifier = Modifier.animateItem(
+                                        fadeInSpec = smoothTween(250),
+                                        placementSpec = smoothTween(300),
+                                        fadeOutSpec = smoothTween(200)
+                                    )
                                         )
                                     } else {
                                         FolderGridCard(
                                             folder = entry.folder,
                                             highlight = entry.folder.name == lastPlayedFolder,
                                             onClick = { openFolder = entry.folder.name },
-                                            modifier = Modifier.animateItem()
+                                            modifier = Modifier.animateItem(
+                                        fadeInSpec = smoothTween(250),
+                                        placementSpec = smoothTween(300),
+                                        fadeOutSpec = smoothTween(200)
+                                    )
                                         )
                                     }
                                 }
@@ -298,7 +321,11 @@ fun LibraryScreen(
                                     onRename = { renameTarget = entry.item },
                                     onDetails = { detailsTarget = entry.item },
                                     onDelete = { deleteTarget = entry.item },
-                                    modifier = Modifier.animateItem()
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = smoothTween(250),
+                                        placementSpec = smoothTween(300),
+                                        fadeOutSpec = smoothTween(200)
+                                    )
                                 )
                             }
                         }
@@ -429,7 +456,7 @@ private fun LibraryTopBar(
         AnimatedContent(
             targetState = searchOpen,
             modifier = Modifier.weight(1f),
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            transitionSpec = { fadeIn(smoothTween(180)) togetherWith fadeOut(smoothTween(120)) },
             label = "searchSwap"
         ) { open ->
             if (open) {
@@ -448,7 +475,7 @@ private fun LibraryTopBar(
                     AnimatedContent(
                         targetState = title,
                         modifier = Modifier.weight(1f).padding(start = 4.dp),
-                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
+                        transitionSpec = { fadeIn(smoothTween(200)) togetherWith fadeOut(smoothTween(120)) },
                         label = "titleSwap"
                     ) { text ->
                         Text(

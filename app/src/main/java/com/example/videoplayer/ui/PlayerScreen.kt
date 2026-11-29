@@ -9,10 +9,30 @@ import android.media.AudioManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.style.TextAlign
+import java.util.Locale
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -76,7 +96,9 @@ import kotlin.math.roundToInt
 private const val SEEK_STEP_MS = 10_000L
 private const val CONTROLS_HIDE_DELAY_MS = 3_000L
 
-private val SPEEDS = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
+private const val SPEED_MIN = 0.25f
+private const val SPEED_MAX = 3f
+private const val SPEED_STEP = 0.05f
 
 private val RESIZE_MODES = listOf(
     AspectRatioFrameLayout.RESIZE_MODE_FIT to "Fit",
@@ -85,7 +107,8 @@ private val RESIZE_MODES = listOf(
 )
 
 /** প্লেলিস্টের একটি ভিডিও। */
-data class PlayItem(val uri: Uri, val title: String)
+/** portrait = আগে মাপা থাকলে true/false, না জানা থাকলে null। */
+data class PlayItem(val uri: Uri, val title: String, val portrait: Boolean? = null)
 
 /** ফোনের বর্তমান brightness (0..1)। পড়া না গেলে ০.৫। */
 private fun systemBrightnessFraction(context: Context): Float = try {
@@ -132,13 +155,14 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var locked by remember { mutableStateOf(false) }
-    var speedIndex by remember { mutableIntStateOf(1) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var speedPanelOpen by remember { mutableStateOf(false) }
     var resizeIndex by remember { mutableIntStateOf(0) }
     var indicator by remember { mutableStateOf<String?>(null) }
     var indicatorText by remember { mutableStateOf("") }
     var currentIndex by remember { mutableIntStateOf(safeStart) }
     // null = ভিডিওর মাপ এখনো জানা যায়নি; true = পোর্ট্রেট (9:16, 1:1 ইত্যাদি), false = ল্যান্ডস্কেপ
-    var portrait by remember { mutableStateOf<Boolean?>(null) }
+    var portrait by remember { mutableStateOf(items[safeStart].portrait) }
 
     // ---------- Brightness & volume ----------
     var brightness by remember {
@@ -167,6 +191,14 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     fun seekBy(deltaMs: Long) {
         val target = (exoPlayer.currentPosition + deltaMs).coerceAtLeast(0L)
         exoPlayer.seekTo(target)
+        poke()
+    }
+
+    fun setSpeed(value: Float) {
+        // ০.০৫ ধাপে মেলানো, যাতে 1.05, 1.10 ... ঠিক থাকে
+        val snapped = (value.coerceIn(SPEED_MIN, SPEED_MAX) * 20f).roundToInt() / 20f
+        speed = snapped
+        exoPlayer.setPlaybackSpeed(snapped)
         poke()
     }
 
@@ -235,6 +267,8 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
             // পরের ভিডিও চালু হলে: শিরোনাম বদলানো, "দেখা" হিসেবে গণ্য, আগের জায়গা থাকলে সেখান থেকে
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 currentIndex = exoPlayer.currentMediaItemIndex
+                // পরের ভিডিওর মাপ আগে মাপা থাকলে সাথে সাথেই ঘুরবে
+                items.getOrNull(currentIndex)?.portrait?.let { portrait = it }
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     val id = mediaItem?.mediaId
                     if (id != null) {
@@ -306,6 +340,14 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     DisposableEffect(Unit) {
         val originalOrientation = activity?.requestedOrientation
         val insetsController = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
+        // মাপ আগে থেকে জানা থাকলে খোলার সাথে সাথেই সঠিক দিকে
+        portrait?.let { isPortrait ->
+            activity?.requestedOrientation = if (isPortrait) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
         insetsController?.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insetsController?.hide(WindowInsetsCompat.Type.systemBars())
@@ -333,6 +375,14 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     BackHandler { closePlayer() }
 
     // ---------- UI ----------
+    val showControls = controlsVisible && !locked
+    val isPortrait = portrait == true
+
+    // কন্ট্রোল লুকালে speed panel-ও বন্ধ হয়ে যায়
+    LaunchedEffect(showControls) {
+        if (!showControls) speedPanelOpen = false
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
 
         // ভিডিও
@@ -374,8 +424,8 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
         AnimatedVisibility(
             visible = indicator != null,
             modifier = Modifier.align(Alignment.Center),
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(250))
+            enter = fadeIn(smoothTween(120)),
+            exit = fadeOut(smoothTween(250))
         ) {
             Text(
                 text = indicatorText,
@@ -387,40 +437,30 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
             )
         }
 
-        // Controls overlay
+        // কালো ছায়া: নরমভাবে মিশে যায়
         AnimatedVisibility(
-            visible = controlsVisible && !locked,
+            visible = showControls,
             modifier = Modifier.fillMaxSize(),
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(200))
+            enter = fadeIn(smoothTween(280)),
+            exit = fadeOut(smoothTween(280))
         ) {
-            ControlsOverlay(
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f)))
+        }
+
+        // উপরের বার: উপর থেকে নেমে আসে, লুকালে উপরে উঠে যায়
+        AnimatedVisibility(
+            visible = showControls,
+            modifier = Modifier.align(Alignment.TopCenter),
+            enter = fadeIn(smoothTween(280)) + slideInVertically(smoothTween(280)) { -it / 2 },
+            exit = fadeOut(smoothTween(220)) + slideOutVertically(smoothTween(220)) { -it / 2 }
+        ) {
+            ControlsTopBar(
                 title = items[currentIndex.coerceIn(0, items.lastIndex)].title,
-                isPlaying = isPlaying,
-                position = position,
-                duration = duration,
-                speedLabel = "${SPEEDS[speedIndex]}x",
+                speedLabel = "${formatSpeed(speed)}x",
                 resizeLabel = RESIZE_MODES[resizeIndex].second,
                 onBack = { closePlayer() },
-                onPlayPause = {
-                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                    poke()
-                },
-                onSeekBack = { seekBy(-SEEK_STEP_MS) },
-                onSeekForward = { seekBy(SEEK_STEP_MS) },
-                onSeek = { value ->
-                    seeking = true
-                    position = value.toLong()
-                    poke()
-                },
-                onSeekFinished = {
-                    exoPlayer.seekTo(position)
-                    seeking = false
-                    poke()
-                },
                 onSpeedClick = {
-                    speedIndex = (speedIndex + 1) % SPEEDS.size
-                    exoPlayer.setPlaybackSpeed(SPEEDS[speedIndex])
+                    speedPanelOpen = !speedPanelOpen
                     poke()
                 },
                 onResizeClick = {
@@ -434,12 +474,67 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
             )
         }
 
-        // Lock অবস্থায় শুধু unlock বাটন দেখাবে
+        // মাঝের বাটন: নরম fade + ছোট scale
+        AnimatedVisibility(
+            visible = showControls,
+            modifier = Modifier.align(Alignment.Center),
+            enter = fadeIn(smoothTween(280)) + scaleIn(smoothTween(280), initialScale = 0.85f),
+            exit = fadeOut(smoothTween(220)) + scaleOut(smoothTween(220), targetScale = 0.85f)
+        ) {
+            ControlsCenter(
+                isPlaying = isPlaying,
+                onPlayPause = {
+                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    poke()
+                },
+                onSeekBack = { seekBy(-SEEK_STEP_MS) },
+                onSeekForward = { seekBy(SEEK_STEP_MS) }
+            )
+        }
+
+        // নিচে: speed panel (চাইলে) এবং seek bar, নিচ থেকে উঠে আসে
+        Column(
+            Modifier.align(Alignment.BottomCenter),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            AnimatedVisibility(
+                visible = showControls && speedPanelOpen,
+                enter = fadeIn(smoothTween(240)) + slideInVertically(smoothTween(240)) { it / 2 },
+                exit = fadeOut(smoothTween(180)) + slideOutVertically(smoothTween(180)) { it / 2 }
+            ) {
+                SpeedPanel(speed = speed, onSpeedChange = { setSpeed(it) })
+            }
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(smoothTween(280)) + slideInVertically(smoothTween(280)) { it / 2 },
+                exit = fadeOut(smoothTween(220)) + slideOutVertically(smoothTween(220)) { it / 2 }
+            ) {
+                ControlsBottomBar(
+                    position = position,
+                    duration = duration,
+                    onSeek = { value ->
+                        seeking = true
+                        position = value.toLong()
+                        poke()
+                    },
+                    onSeekFinished = {
+                        exoPlayer.seekTo(position)
+                        seeking = false
+                        poke()
+                    }
+                )
+            }
+        }
+
+        // Lock অবস্থায় শুধু unlock বাটন: landscape-এ বাঁ দিকের উপরে, portrait-এ আগের জায়গায়
         AnimatedVisibility(
             visible = controlsVisible && locked,
-            modifier = Modifier.align(Alignment.CenterStart).padding(16.dp),
-            enter = fadeIn(),
-            exit = fadeOut()
+            modifier = Modifier
+                .align(if (isPortrait) Alignment.CenterStart else Alignment.TopStart)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(16.dp),
+            enter = fadeIn(smoothTween(250)),
+            exit = fadeOut(smoothTween(250))
         ) {
             IconButton(
                 onClick = {
@@ -457,6 +552,8 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
         }
     }
 }
+
+private fun formatSpeed(speed: Float): String = String.format(Locale.US, "%.2f", speed)
 
 /**
  * স্ক্রিনের অর্ধেক অংশের touch হ্যান্ডলার।
@@ -494,110 +591,241 @@ private fun RowScope.GestureZone(
 }
 
 @Composable
-private fun ControlsOverlay(
+private fun ControlsTopBar(
     title: String,
-    isPlaying: Boolean,
-    position: Long,
-    duration: Long,
     speedLabel: String,
     resizeLabel: String,
     onBack: () -> Unit,
-    onPlayPause: () -> Unit,
-    onSeekBack: () -> Unit,
-    onSeekForward: () -> Unit,
-    onSeek: (Float) -> Unit,
-    onSeekFinished: () -> Unit,
     onSpeedClick: () -> Unit,
     onResizeClick: () -> Unit,
     onLockClick: () -> Unit
 ) {
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f))) {
-
-        // Top bar
-        Row(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White
-                )
-            }
-            Text(
-                text = title,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.displayCutout)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = Color.White
             )
-            TextButton(onClick = onSpeedClick) { Text(speedLabel, color = Color.White) }
-            TextButton(onClick = onResizeClick) { Text(resizeLabel, color = Color.White) }
-            IconButton(onClick = onLockClick) {
-                Icon(
-                    imageVector = Icons.Filled.Lock,
-                    contentDescription = "Lock",
-                    tint = Color.White
-                )
-            }
         }
+        Text(
+            text = title,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(onClick = onSpeedClick) { Text(speedLabel, color = Color.White) }
+        TextButton(onClick = onResizeClick) { Text(resizeLabel, color = Color.White) }
+        IconButton(onClick = onLockClick) {
+            Icon(
+                imageVector = Icons.Filled.Lock,
+                contentDescription = "Lock",
+                tint = Color.White
+            )
+        }
+    }
+}
 
-        // Center controls
-        Row(
-            Modifier.align(Alignment.Center),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(32.dp)
-        ) {
-            IconButton(onClick = onSeekBack) {
+@Composable
+private fun ControlsCenter(
+    isPlaying: Boolean,
+    onPlayPause: () -> Unit,
+    onSeekBack: () -> Unit,
+    onSeekForward: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(32.dp)
+    ) {
+        IconButton(onClick = onSeekBack) {
+            Icon(
+                imageVector = Icons.Filled.Replay10,
+                contentDescription = "Back 10 seconds",
+                tint = Color.White,
+                modifier = Modifier.size(40.dp)
+            )
+        }
+        IconButton(onClick = onPlayPause) {
+            // Play ↔ Pause আইকন নরমভাবে বদলায়
+            Crossfade(
+                targetState = isPlaying,
+                animationSpec = smoothTween(160),
+                label = "playPause"
+            ) { playing ->
                 Icon(
-                    imageVector = Icons.Filled.Replay10,
-                    contentDescription = "Back 10 seconds",
-                    tint = Color.White,
-                    modifier = Modifier.size(40.dp)
-                )
-            }
-            IconButton(onClick = onPlayPause) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (playing) "Pause" else "Play",
                     tint = Color.White,
                     modifier = Modifier.size(64.dp)
                 )
             }
-            IconButton(onClick = onSeekForward) {
-                Icon(
-                    imageVector = Icons.Filled.Forward10,
-                    contentDescription = "Forward 10 seconds",
-                    tint = Color.White,
-                    modifier = Modifier.size(40.dp)
-                )
+        }
+        IconButton(onClick = onSeekForward) {
+            Icon(
+                imageVector = Icons.Filled.Forward10,
+                contentDescription = "Forward 10 seconds",
+                tint = Color.White,
+                modifier = Modifier.size(40.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ControlsBottomBar(
+    position: Long,
+    duration: Long,
+    onSeek: (Float) -> Unit,
+    onSeekFinished: () -> Unit
+) {
+    val safeMax = maxOf(duration, 1L)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.displayCutout)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(formatTime(position), color = Color.White)
+        ThinSlider(
+            value = position.coerceIn(0L, safeMax).toFloat(),
+            valueRange = 0f..safeMax.toFloat(),
+            onValueChange = onSeek,
+            onValueChangeFinished = onSeekFinished,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp)
+        )
+        Text(formatTime(duration), color = Color.White)
+    }
+}
+
+/** ( − 1.00 + ) এবং নিচে হালকা slider: + চাপলে 1.05, − চাপলে 0.95 এভাবে বাড়ে/কমে। */
+@Composable
+private fun SpeedPanel(speed: Float, onSpeedChange: (Float) -> Unit) {
+    Column(
+        Modifier
+            .padding(bottom = 4.dp)
+            .width(280.dp)
+            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            IconButton(onClick = { onSpeedChange(speed - SPEED_STEP) }) {
+                Icon(Icons.Filled.Remove, contentDescription = "Slower", tint = Color.White)
+            }
+            // মাঝের সংখ্যায় চাপলে সরাসরি normal speed (1.00)
+            Text(
+                text = formatSpeed(speed),
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .width(80.dp)
+                    .clickable { onSpeedChange(1f) }
+                    .padding(vertical = 8.dp)
+            )
+            IconButton(onClick = { onSpeedChange(speed + SPEED_STEP) }) {
+                Icon(Icons.Filled.Add, contentDescription = "Faster", tint = Color.White)
             }
         }
+        ThinSlider(
+            value = speed,
+            valueRange = SPEED_MIN..SPEED_MAX,
+            onValueChange = onSpeedChange,
+            onValueChangeFinished = {},
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
 
-        // Bottom seek bar
-        val safeMax = maxOf(duration, 1L)
-        Row(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(formatTime(position), color = Color.White)
-            Slider(
-                value = position.coerceIn(0L, safeMax).toFloat(),
-                onValueChange = onSeek,
-                onValueChangeFinished = onSeekFinished,
-                valueRange = 0f..safeMax.toFloat(),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp)
+/**
+ * পাতলা রেখা + বড় গোল ডটওয়ালা slider (seek bar ও speed দুটোতেই)।
+ * ট্যাপ করলে সেখানে লাফ দেয়, টানলে সাথে সাথে চলে।
+ */
+@Composable
+private fun ThinSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = Color.White.copy(alpha = 0.35f)
+    val currentOnChange by rememberUpdatedState(onValueChange)
+    val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val currentRange by rememberUpdatedState(valueRange)
+
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+
+    Box(
+        modifier
+            .height(36.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val edge = 7.dp.toPx()
+                    val usable = (size.width - 2 * edge).coerceAtLeast(1f)
+                    val f = ((offset.x - edge) / usable).coerceIn(0f, 1f)
+                    val range = currentRange
+                    currentOnChange(range.start + f * (range.endInclusive - range.start))
+                    currentOnFinished()
+                }
+            }
+            .pointerInput(Unit) {
+                val edge = 7.dp.toPx()
+                fun valueAt(x: Float): Float {
+                    val usable = (size.width - 2 * edge).coerceAtLeast(1f)
+                    val f = ((x - edge) / usable).coerceIn(0f, 1f)
+                    val range = currentRange
+                    return range.start + f * (range.endInclusive - range.start)
+                }
+                detectHorizontalDragGestures(
+                    onDragStart = { offset -> currentOnChange(valueAt(offset.x)) },
+                    onDragEnd = { currentOnFinished() },
+                    onDragCancel = { currentOnFinished() },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        currentOnChange(valueAt(change.position.x))
+                    }
+                )
+            }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val dotRadius = 7.dp.toPx()
+            val lineWidth = 2.dp.toPx()
+            val centerY = size.height / 2f
+            val startX = dotRadius
+            val endX = size.width - dotRadius
+            val dotX = startX + (endX - startX) * fraction
+
+            drawLine(
+                color = inactiveColor,
+                start = Offset(startX, centerY),
+                end = Offset(endX, centerY),
+                strokeWidth = lineWidth,
+                cap = StrokeCap.Round
             )
-            Text(formatTime(duration), color = Color.White)
+            drawLine(
+                color = activeColor,
+                start = Offset(startX, centerY),
+                end = Offset(dotX, centerY),
+                strokeWidth = lineWidth,
+                cap = StrokeCap.Round
+            )
+            drawCircle(color = activeColor, radius = dotRadius, center = Offset(dotX, centerY))
         }
     }
 }

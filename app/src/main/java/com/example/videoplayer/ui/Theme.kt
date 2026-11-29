@@ -84,7 +84,7 @@ fun buildColorScheme(settings: ThemeSettings, systemDark: Boolean): ColorScheme 
 fun animateColorScheme(target: ColorScheme): ColorScheme {
     @Composable
     fun anim(color: Color): Color =
-        animateColorAsState(targetValue = color, animationSpec = tween(300), label = "scheme").value
+        animateColorAsState(targetValue = color, animationSpec = smoothTween(300), label = "scheme").value
 
     return target.copy(
         primary = anim(target.primary),

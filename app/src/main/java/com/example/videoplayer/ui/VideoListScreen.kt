@@ -164,7 +164,7 @@ fun FolderGridCard(
 @Composable
 private fun folderTitleColor(highlight: Boolean): Color {
     val target = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    return animateColorAsState(target, tween(300), label = "folderTitle").value
+    return animateColorAsState(target, smoothTween(300), label = "folderTitle").value
 }
 
 /** ফোল্ডার আইকন। count শূন্য হলে লাল সার্কেল দেখায় না। */
@@ -175,7 +175,7 @@ private fun FolderIcon(count: Int, highlight: Boolean) {
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
     }
-    val iconTint = animateColorAsState(iconTarget, tween(300), label = "folderIcon").value
+    val iconTint = animateColorAsState(iconTarget, smoothTween(300), label = "folderIcon").value
 
     Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
         Icon(
@@ -188,7 +188,7 @@ private fun FolderIcon(count: Int, highlight: Boolean) {
         AnimatedContent(
             targetState = count,
             modifier = Modifier.align(Alignment.TopEnd),
-            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+            transitionSpec = { fadeIn(smoothTween(200)) togetherWith fadeOut(smoothTween(150)) },
             label = "badge"
         ) { c ->
             if (c > 0) {
@@ -215,7 +215,7 @@ private fun videoTitleColor(isLast: Boolean, watched: Boolean): Color {
         watched -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
         else -> MaterialTheme.colorScheme.onSurface
     }
-    return animateColorAsState(target, tween(300), label = "videoTitle").value
+    return animateColorAsState(target, smoothTween(300), label = "videoTitle").value
 }
 
 @Composable
@@ -393,8 +393,8 @@ private fun Thumbnail(item: VideoItem, info: PlaybackInfo, modifier: Modifier) {
         AnimatedVisibility(
             visible = info.status == PlayStatus.WATCHED,
             modifier = Modifier.align(Alignment.TopEnd),
-            enter = fadeIn(tween(250)) + scaleIn(tween(250)),
-            exit = fadeOut(tween(150)) + scaleOut(tween(150))
+            enter = fadeIn(smoothTween(250)) + scaleIn(smoothTween(250)),
+            exit = fadeOut(smoothTween(150)) + scaleOut(smoothTween(150))
         ) {
             Icon(
                 imageVector = Icons.Filled.CheckCircle,
@@ -419,7 +419,7 @@ private fun Thumbnail(item: VideoItem, info: PlaybackInfo, modifier: Modifier) {
 
         if (info.status == PlayStatus.IN_PROGRESS && item.durationMs > 0) {
             val target = (info.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f)
-            val fraction by animateFloatAsState(target, tween(400), label = "progress")
+            val fraction by animateFloatAsState(target, smoothTween(400), label = "progress")
             Box(
                 Modifier
                     .align(Alignment.BottomStart)

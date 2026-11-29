@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 import com.example.videoplayer.ui.animateColorScheme
 import com.example.videoplayer.ui.PlayItem
 import com.example.videoplayer.data.OpResult
+import com.example.videoplayer.data.VideoShapeCache
+import com.example.videoplayer.ui.smoothTween
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.animation.togetherWith
@@ -180,6 +182,8 @@ fun AppRoot(initialUri: String?) {
     // প্রতিটি ভিডিওর দেখার অবস্থা। প্লেয়ার বন্ধ হওয়ার পরে (সেভ শেষ হওয়ার পরে) আবার পড়া হয়,
     // তাই LaunchedEffect ব্যবহার: এটি বর্তমান ফ্রেমের পরে চলে, আগে নয়।
     val resumeStore = remember { ResumeStore(context) }
+    // ভিডিও portrait না landscape, আগে থেকে মাপা থাকে (player খোলার সময় অপেক্ষা লাগে না)
+    val shapeCache = remember { VideoShapeCache(context) }
     var playback by remember { mutableStateOf<Map<String, PlaybackInfo>>(emptyMap()) }
     val current = selectedUri
     LaunchedEffect(videos, current) {
@@ -271,8 +275,17 @@ fun AppRoot(initialUri: String?) {
                                 // ক্লিক করলেই "দেখা" হিসেবে গণ্য হবে
                                 resumeStore.markOpened(item.uri.toString())
                                 playlist = list.map { it.uri.toString() }
-                                selectedUri = item.uri.toString()
+                                scope.launch {
+                                    // মাপ জানা না থাকলে শুধু এই ভিডিওটিই চট করে মেপে নিয়ে খোলা
+                                    if (shapeCache.get(item) == null) {
+                                        withContext(Dispatchers.IO) { shapeCache.measure(item) }
+                                    }
+                                    selectedUri = item.uri.toString()
+                                    // বাকি প্লেলিস্টের মাপ ব্যাকগ্রাউন্ডে (অটো-নেক্সটের জন্য)
+                                    shapeCache.prefetch(list)
+                                }
                             },
+                            onFolderOpened = { list -> scope.launch { shapeCache.prefetch(list) } },
                             onRename = { item, newName -> startOp(PendingOp.Rename(item, newName)) },
                             onDelete = { item -> startOp(PendingOp.Delete(item)) },
                             onOpenSettings = { settingsOpen = true }
@@ -292,8 +305,8 @@ fun AppRoot(initialUri: String?) {
 
                     AnimatedVisibility(
                         visible = settingsOpen,
-                        enter = slideInHorizontally(tween(260)) { it / 4 } + fadeIn(tween(260)),
-                        exit = slideOutHorizontally(tween(220)) { it / 4 } + fadeOut(tween(220))
+                        enter = slideInHorizontally(smoothTween(260)) { it / 4 } + fadeIn(smoothTween(260)),
+                        exit = slideOutHorizontally(smoothTween(220)) { it / 4 } + fadeOut(smoothTween(220))
                     ) {
                         SettingsScreen(
                             settings = theme,
@@ -309,7 +322,7 @@ fun AppRoot(initialUri: String?) {
                     AnimatedContent(
                         targetState = current,
                         modifier = Modifier.fillMaxSize(),
-                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                        transitionSpec = { fadeIn(smoothTween(220)) togetherWith fadeOut(smoothTween(180)) },
                         label = "playerTransition"
                     ) { uriString ->
                         if (uriString != null) {
@@ -318,7 +331,12 @@ fun AppRoot(initialUri: String?) {
                                 val byUri = videos.associateBy { it.uri.toString() }
                                 val items = uris.map { u ->
                                     val parsed = Uri.parse(u)
-                                    PlayItem(parsed, byUri[u]?.name ?: parsed.lastPathSegment ?: "Video")
+                                    val video = byUri[u]
+                                    PlayItem(
+                                        uri = parsed,
+                                        title = video?.name ?: parsed.lastPathSegment ?: "Video",
+                                        portrait = video?.let { shapeCache.get(it) }
+                                    )
                                 }
                                 items to uris.indexOf(uriString)
                             }
