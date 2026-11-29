@@ -1,11 +1,15 @@
 package com.example.videoplayer.ui
 
 import android.app.Activity
+import android.content.Context
+import android.content.res.Resources
+import android.provider.Settings
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -44,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +64,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.VideoSize
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -78,20 +84,41 @@ private val RESIZE_MODES = listOf(
     AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Zoom"
 )
 
+/** প্লেলিস্টের একটি ভিডিও। */
+data class PlayItem(val uri: Uri, val title: String)
+
+/** ফোনের বর্তমান brightness (0..1)। পড়া না গেলে ০.৫। */
+private fun systemBrightnessFraction(context: Context): Float = try {
+    val value = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+    val maxId = Resources.getSystem().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+    val max = if (maxId != 0) Resources.getSystem().getInteger(maxId) else 255
+    (value.toFloat() / max.coerceAtLeast(1)).coerceIn(0.01f, 1f)
+} catch (e: Exception) {
+    0.5f
+}
+
+/**
+ * items = প্লেলিস্ট (লিস্টের ক্রম অনুযায়ী), startIndex = যেটি আগে চলবে।
+ * একটি ভিডিও শেষ হলে পরেরটি নিজে চলে; শেষটি শেষ হলে প্লেয়ার বন্ধ হয়ে লিস্টে ফেরে।
+ */
 @Composable
-fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
+fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? Activity
     val window = activity?.window
     val lifecycleOwner = LocalLifecycleOwner.current
     val resumeStore = remember { ResumeStore(context) }
-    val key = videoUri.toString()
+    val onBackState by rememberUpdatedState(onBack)
+    val safeStart = startIndex.coerceIn(0, items.lastIndex)
 
     // ---------- Player ----------
-    val exoPlayer = remember(key) {
+    val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(videoUri))
-            seekTo(resumeStore.get(key)) // আগের জায়গা থেকে শুরু
+            val mediaItems = items.map {
+                MediaItem.Builder().setUri(it.uri).setMediaId(it.uri.toString()).build()
+            }
+            // আগের জায়গা থেকে শুরু
+            setMediaItems(mediaItems, safeStart, resumeStore.get(items[safeStart].uri.toString()))
             prepare()
             playWhenReady = true
         }
@@ -108,10 +135,18 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
     var speedIndex by remember { mutableIntStateOf(1) }
     var resizeIndex by remember { mutableIntStateOf(0) }
     var indicator by remember { mutableStateOf<String?>(null) }
+    var indicatorText by remember { mutableStateOf("") }
+    var currentIndex by remember { mutableIntStateOf(safeStart) }
+    // null = ভিডিওর মাপ এখনো জানা যায়নি; true = পোর্ট্রেট (9:16, 1:1 ইত্যাদি), false = ল্যান্ডস্কেপ
+    var portrait by remember { mutableStateOf<Boolean?>(null) }
 
     // ---------- Brightness & volume ----------
     var brightness by remember {
-        mutableFloatStateOf((window?.attributes?.screenBrightness ?: -1f).takeIf { it >= 0f } ?: 0.5f)
+        // আগে অ্যাপের নিজের মান, না থাকলে ফোনের বর্তমান brightness থেকে শুরু
+        mutableFloatStateOf(
+            (window?.attributes?.screenBrightness ?: -1f).takeIf { it >= 0f }
+                ?: systemBrightnessFraction(context)
+        )
     }
     val audioManager = remember { context.getSystemService(AudioManager::class.java) }
     val maxVolume = remember {
@@ -133,6 +168,26 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
         val target = (exoPlayer.currentPosition + deltaMs).coerceAtLeast(0L)
         exoPlayer.seekTo(target)
         poke()
+    }
+
+    fun saveCurrent() {
+        exoPlayer.currentMediaItem?.mediaId?.let { id ->
+            resumeStore.save(id, exoPlayer.currentPosition, exoPlayer.duration)
+        }
+    }
+
+    // বন্ধ করার আগেই পজিশন সেভ, যাতে লিস্টে ফিরেই সঠিক অবস্থা দেখা যায়
+    fun closePlayer() {
+        exoPlayer.pause()
+        saveCurrent()
+        onBackState()
+    }
+
+    fun applyVideoSize(size: VideoSize) {
+        if (size.width > 0 && size.height > 0) {
+            val displayWidth = size.width * size.pixelWidthHeightRatio
+            portrait = displayWidth <= size.height
+        }
     }
 
     fun applyBrightness(fraction: Float) {
@@ -161,10 +216,48 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
             override fun onIsPlayingChanged(isPlayingNow: Boolean) {
                 isPlaying = isPlayingNow
             }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                applyVideoSize(videoSize)
+            }
+
+            // একটি ভিডিও নিজে নিজে শেষ হলে: সেটি Watched
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    oldPosition.mediaItem?.mediaId?.let { resumeStore.markWatched(it) }
+                }
+            }
+
+            // পরের ভিডিও চালু হলে: শিরোনাম বদলানো, "দেখা" হিসেবে গণ্য, আগের জায়গা থাকলে সেখান থেকে
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                currentIndex = exoPlayer.currentMediaItemIndex
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    val id = mediaItem?.mediaId
+                    if (id != null) {
+                        resumeStore.markOpened(id)
+                        val saved = resumeStore.get(id)
+                        if (saved > 0) exoPlayer.seekTo(saved)
+                    }
+                }
+            }
+
+            // লিস্টের শেষ ভিডিও শেষ হলে প্লেয়ার বন্ধ
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    exoPlayer.currentMediaItem?.mediaId?.let { resumeStore.markWatched(it) }
+                    exoPlayer.pause()
+                    onBackState()
+                }
+            }
         }
         exoPlayer.addListener(listener)
+        applyVideoSize(exoPlayer.videoSize)
         onDispose {
-            resumeStore.save(key, exoPlayer.currentPosition, exoPlayer.duration)
+            saveCurrent()
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -175,7 +268,7 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 exoPlayer.pause()
-                resumeStore.save(key, exoPlayer.currentPosition, exoPlayer.duration)
+                saveCurrent()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -201,7 +294,9 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
 
     // Indicator (Brightness/Volume/Seek) কিছুক্ষণ পর মুছে যাবে
     LaunchedEffect(indicator) {
-        if (indicator != null) {
+        val text = indicator
+        if (text != null) {
+            indicatorText = text
             delay(900)
             indicator = null
         }
@@ -211,7 +306,6 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
     DisposableEffect(Unit) {
         val originalOrientation = activity?.requestedOrientation
         val insetsController = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         insetsController?.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insetsController?.hide(WindowInsetsCompat.Type.systemBars())
@@ -225,7 +319,18 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
         }
     }
 
-    BackHandler(onBack = onBack)
+    // ভিডিওর মাপ অনুযায়ী ঘোরানো: পোর্ট্রেট ভিডিও পোর্ট্রেটে, ল্যান্ডস্কেপ ভিডিও ল্যান্ডস্কেপে
+    LaunchedEffect(portrait) {
+        portrait?.let { isPortrait ->
+            activity?.requestedOrientation = if (isPortrait) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+    }
+
+    BackHandler { closePlayer() }
 
     // ---------- UI ----------
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -266,13 +371,17 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
         }
 
         // Gesture indicator (Brightness 40%, Volume 70% ইত্যাদি)
-        indicator?.let { text ->
+        AnimatedVisibility(
+            visible = indicator != null,
+            modifier = Modifier.align(Alignment.Center),
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(250))
+        ) {
             Text(
-                text = text,
+                text = indicatorText,
                 color = Color.White,
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier
-                    .align(Alignment.Center)
                     .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             )
@@ -282,17 +391,17 @@ fun PlayerScreen(videoUri: Uri, title: String, onBack: () -> Unit) {
         AnimatedVisibility(
             visible = controlsVisible && !locked,
             modifier = Modifier.fillMaxSize(),
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(200))
         ) {
             ControlsOverlay(
-                title = title,
+                title = items[currentIndex.coerceIn(0, items.lastIndex)].title,
                 isPlaying = isPlaying,
                 position = position,
                 duration = duration,
                 speedLabel = "${SPEEDS[speedIndex]}x",
                 resizeLabel = RESIZE_MODES[resizeIndex].second,
-                onBack = onBack,
+                onBack = { closePlayer() },
                 onPlayPause = {
                     if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                     poke()

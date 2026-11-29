@@ -10,6 +10,22 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.launch
+import com.example.videoplayer.ui.animateColorScheme
+import com.example.videoplayer.ui.PlayItem
+import com.example.videoplayer.data.OpResult
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.activity.result.IntentSenderRequest
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -74,26 +90,50 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** সিস্টেমের অনুমতি-ডায়ালগের পরে যে কাজ চালাতে হবে। */
+private sealed interface PendingOp {
+    class Rename(val item: VideoItem, val newName: String) : PendingOp
+    class Delete(val item: VideoItem) : PendingOp
+}
+
+/** retry = অনুমতির পরে কাজটি আবার চালাতে হবে (না হলে সিস্টেম নিজেই করে দিয়েছে)। */
+private class PendingPermission(val op: PendingOp, val retry: Boolean)
+
 @Composable
 fun AppRoot(initialUri: String?) {
     val context = LocalContext.current
-    val permission = if (Build.VERSION.SDK_INT >= 33) {
+    val readPermission = if (Build.VERSION.SDK_INT >= 33) {
         Manifest.permission.READ_MEDIA_VIDEO
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
     }
+    // Android 8–9: ফাইলের নাম বদল/মোছার জন্য write অনুমতিও লাগে
+    val legacyWrite = Build.VERSION.SDK_INT <= 28
 
     var granted by remember {
         mutableStateOf(
-            ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, readPermission) == PackageManager.PERMISSION_GRANTED
         )
     }
     val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted = it }
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        granted = ContextCompat.checkSelfPermission(context, readPermission) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+    LaunchedEffect(granted) {
+        if (granted && legacyWrite &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE))
+        }
+    }
 
     // rememberSaveable: স্ক্রিন ঘোরালে বা ব্যাকগ্রাউন্ডে গেলেও অবস্থা মনে থাকবে
     var selectedUri by rememberSaveable { mutableStateOf(initialUri) }
+    // লিস্টের ক্রমে প্লেলিস্ট (শেষ হলে পরেরটি চলবে)। খালি হলে শুধু নির্বাচিত ভিডিও চলবে
+    var playlist by remember { mutableStateOf<List<String>>(emptyList()) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
 
     // থিম পছন্দ: ফোনে সংরক্ষিত, পরিবর্তন হলে সাথে সাথে সেভ হয়
@@ -127,7 +167,9 @@ fun AppRoot(initialUri: String?) {
         }
     }
 
-    val videos by produceState(initialValue = emptyList<VideoItem>(), granted) {
+    // refreshTick বাড়লে ভিডিওর তালিকা আবার পড়া হয় (Rename/Delete-এর পরে)
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val videos by produceState(initialValue = emptyList<VideoItem>(), granted, refreshTick) {
         value = if (granted) {
             withContext(Dispatchers.IO) { VideoRepository.loadVideos(context) }
         } else {
@@ -139,13 +181,71 @@ fun AppRoot(initialUri: String?) {
     // তাই LaunchedEffect ব্যবহার: এটি বর্তমান ফ্রেমের পরে চলে, আগে নয়।
     val resumeStore = remember { ResumeStore(context) }
     var playback by remember { mutableStateOf<Map<String, PlaybackInfo>>(emptyMap()) }
-    LaunchedEffect(videos, selectedUri) {
+    val current = selectedUri
+    LaunchedEffect(videos, current) {
         playback = withContext(Dispatchers.IO) {
             videos.associate { it.uri.toString() to resumeStore.info(it.uri.toString()) }
         }
     }
 
-    val current = selectedUri
+    // ---------- Rename / Delete ----------
+    val scope = rememberCoroutineScope()
+    var pendingPermission by remember { mutableStateOf<PendingPermission?>(null) }
+    var retryOp by remember { mutableStateOf<PendingOp?>(null) }
+
+    val permissionDialogLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val pending = pendingPermission
+        pendingPermission = null
+        if (result.resultCode == Activity.RESULT_OK && pending != null) {
+            if (pending.retry) {
+                retryOp = pending.op
+            } else {
+                (pending.op as? PendingOp.Delete)?.let { resumeStore.clear(it.item.uri.toString()) }
+                refreshTick++
+            }
+        }
+    }
+
+    suspend fun perform(op: PendingOp): OpResult = withContext(Dispatchers.IO) {
+        when (op) {
+            is PendingOp.Rename -> VideoRepository.rename(context, op.item, op.newName)
+            is PendingOp.Delete -> VideoRepository.delete(context, op.item)
+        }
+    }
+
+    fun onOpDone(op: PendingOp) {
+        if (op is PendingOp.Delete) resumeStore.clear(op.item.uri.toString())
+        refreshTick++
+    }
+
+    fun startOp(op: PendingOp) {
+        scope.launch {
+            when (val result = perform(op)) {
+                is OpResult.Done -> onOpDone(op)
+                is OpResult.NeedsPermission -> {
+                    pendingPermission = PendingPermission(op, result.retryAfter)
+                    permissionDialogLauncher.launch(IntentSenderRequest.Builder(result.sender).build())
+                }
+                is OpResult.Failed ->
+                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // অনুমতি পাওয়ার পরে একই কাজ আবার চালানো
+    LaunchedEffect(retryOp) {
+        val op = retryOp ?: return@LaunchedEffect
+        retryOp = null
+        when (val result = perform(op)) {
+            is OpResult.Done -> onOpDone(op)
+            is OpResult.NeedsPermission ->
+                Toast.makeText(context, "Permission denied", Toast.LENGTH_SHORT).show()
+            is OpResult.Failed ->
+                Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // Settings খোলা থাকলে Back চাপলে Settings বন্ধ হবে
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
@@ -153,7 +253,8 @@ fun AppRoot(initialUri: String?) {
     // অ্যাপ প্রথম কবে চালু হয়েছিল: এর পরে যোগ হওয়া ভিডিওতেই NEW দেখাবে
     val firstInstallSec = remember { loadFirstInstallSec(context) }
 
-    MaterialTheme(colorScheme = buildColorScheme(theme, systemDark)) {
+    // থিম/রং বদলালে ধীরে ধীরে মিশে যাবে
+    MaterialTheme(colorScheme = animateColorScheme(buildColorScheme(theme, systemDark))) {
         CompositionLocalProvider(
             LocalAppStyle provides appStyleFor(theme.style),
             LocalFirstInstallSec provides firstInstallSec
@@ -166,18 +267,34 @@ fun AppRoot(initialUri: String?) {
                         LibraryScreen(
                             videos = videos,
                             playback = playback,
-                            onOpenVideo = {
+                            onOpenVideo = { item, list ->
                                 // ক্লিক করলেই "দেখা" হিসেবে গণ্য হবে
-                                resumeStore.markOpened(it.uri.toString())
-                                selectedUri = it.uri.toString()
+                                resumeStore.markOpened(item.uri.toString())
+                                playlist = list.map { it.uri.toString() }
+                                selectedUri = item.uri.toString()
                             },
+                            onRename = { item, newName -> startOp(PendingOp.Rename(item, newName)) },
+                            onDelete = { item -> startOp(PendingOp.Delete(item)) },
                             onOpenSettings = { settingsOpen = true }
                         )
                     } else {
-                        PermissionScreen(onRequest = { permissionLauncher.launch(permission) })
+                        PermissionScreen(
+                            onRequest = {
+                                val list = if (legacyWrite) {
+                                    arrayOf(readPermission, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                } else {
+                                    arrayOf(readPermission)
+                                }
+                                permissionLauncher.launch(list)
+                            }
+                        )
                     }
 
-                    if (settingsOpen) {
+                    AnimatedVisibility(
+                        visible = settingsOpen,
+                        enter = slideInHorizontally(tween(260)) { it / 4 } + fadeIn(tween(260)),
+                        exit = slideOutHorizontally(tween(220)) { it / 4 } + fadeOut(tween(220))
+                    ) {
                         SettingsScreen(
                             settings = theme,
                             onChange = {
@@ -188,16 +305,29 @@ fun AppRoot(initialUri: String?) {
                         )
                     }
 
-                    if (current != null) {
-                        val uri = Uri.parse(current)
-                        val title = videos.find { it.uri.toString() == current }?.name
-                            ?: uri.lastPathSegment
-                            ?: "Video"
-                        PlayerScreen(
-                            videoUri = uri,
-                            title = title,
-                            onBack = { selectedUri = null }
-                        )
+                    // প্লেয়ার খোলা/বন্ধে নরম ফেড
+                    AnimatedContent(
+                        targetState = current,
+                        modifier = Modifier.fillMaxSize(),
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                        label = "playerTransition"
+                    ) { uriString ->
+                        if (uriString != null) {
+                            val session = remember(uriString) {
+                                val uris = if (playlist.contains(uriString)) playlist else listOf(uriString)
+                                val byUri = videos.associateBy { it.uri.toString() }
+                                val items = uris.map { u ->
+                                    val parsed = Uri.parse(u)
+                                    PlayItem(parsed, byUri[u]?.name ?: parsed.lastPathSegment ?: "Video")
+                                }
+                                items to uris.indexOf(uriString)
+                            }
+                            PlayerScreen(
+                                items = session.first,
+                                startIndex = session.second,
+                                onBack = { selectedUri = null }
+                            )
+                        }
                     }
                 }
             }

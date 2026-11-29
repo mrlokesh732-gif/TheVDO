@@ -7,6 +7,16 @@ import android.net.Uri
 import android.os.Build
 import android.util.LruCache
 import android.util.Size
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,14 +36,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -73,19 +91,25 @@ private val ThumbBackground = Color(0xFF3A3F47)
 // ---------- Folder ----------
 
 @Composable
-fun FolderListItem(folder: FolderSummary, onClick: () -> Unit) {
+fun FolderListItem(
+    folder: FolderSummary,
+    highlight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FolderIcon(count = folder.unplayedCount)
+        FolderIcon(count = folder.unplayedCount, highlight = highlight)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = folder.name,
+                color = folderTitleColor(highlight),
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -105,18 +129,24 @@ fun FolderListItem(folder: FolderSummary, onClick: () -> Unit) {
 }
 
 @Composable
-fun FolderGridCard(folder: FolderSummary, onClick: () -> Unit) {
+fun FolderGridCard(
+    folder: FolderSummary,
+    highlight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        FolderIcon(count = folder.unplayedCount)
+        FolderIcon(count = folder.unplayedCount, highlight = highlight)
         Spacer(Modifier.height(6.dp))
         Text(
             text = folder.name,
+            color = folderTitleColor(highlight),
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -130,37 +160,77 @@ fun FolderGridCard(folder: FolderSummary, onClick: () -> Unit) {
     }
 }
 
+/** শেষ চালানো ভিডিওর ফোল্ডারের নাম/আইকন accent রঙে; রং ধীরে ধীরে বদলায়। */
+@Composable
+private fun folderTitleColor(highlight: Boolean): Color {
+    val target = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+    return animateColorAsState(target, tween(300), label = "folderTitle").value
+}
+
 /** ফোল্ডার আইকন। count শূন্য হলে লাল সার্কেল দেখায় না। */
 @Composable
-private fun FolderIcon(count: Int) {
+private fun FolderIcon(count: Int, highlight: Boolean) {
+    val iconTarget = if (highlight) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+    }
+    val iconTint = animateColorAsState(iconTarget, tween(300), label = "folderIcon").value
+
     Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
         Icon(
             imageVector = Icons.Filled.Folder,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            tint = iconTint,
             modifier = Modifier.size(60.dp)
         )
-        if (count > 0) {
-            // accent রঙ (primary) — ব্যাজের লেখা onPrimary রঙে, যাতে সব থিমে পড়া যায়
-            Text(
-                text = count.toString(),
-                color = MaterialTheme.colorScheme.onPrimary,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .background(MaterialTheme.colorScheme.primary, CircleShape)
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
+        // accent রঙ (primary) — ব্যাজের লেখা onPrimary রঙে, যাতে সব থিমে পড়া যায়
+        AnimatedContent(
+            targetState = count,
+            modifier = Modifier.align(Alignment.TopEnd),
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+            label = "badge"
+        ) { c ->
+            if (c > 0) {
+                Text(
+                    text = c.toString(),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
     }
 }
 
 // ---------- Video ----------
 
+/** শেষ চালানো ভিডিওর নাম accent রঙে, পুরো দেখা ভিডিওর নাম হালকা ধূসর। */
 @Composable
-fun VideoListItem(item: VideoItem, info: PlaybackInfo, onClick: () -> Unit) {
+private fun videoTitleColor(isLast: Boolean, watched: Boolean): Color {
+    val target = when {
+        isLast -> MaterialTheme.colorScheme.primary
+        watched -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    return animateColorAsState(target, tween(300), label = "videoTitle").value
+}
+
+@Composable
+fun VideoListItem(
+    item: VideoItem,
+    info: PlaybackInfo,
+    isLast: Boolean,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -171,6 +241,7 @@ fun VideoListItem(item: VideoItem, info: PlaybackInfo, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(
                 text = item.name,
+                color = videoTitleColor(isLast, info.status == PlayStatus.WATCHED),
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -178,20 +249,28 @@ fun VideoListItem(item: VideoItem, info: PlaybackInfo, onClick: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             VideoChips(item = item, compact = false)
         }
-        IconButton(onClick = {}) {
-            Icon(
-                imageVector = Icons.Filled.MoreVert,
-                contentDescription = "More options",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        VideoMoreMenu(
+            onRename = onRename,
+            onDetails = onDetails,
+            onDelete = onDelete,
+            buttonSize = 48.dp
+        )
     }
 }
 
 @Composable
-fun VideoGridCard(item: VideoItem, info: PlaybackInfo, onClick: () -> Unit) {
+fun VideoGridCard(
+    item: VideoItem,
+    info: PlaybackInfo,
+    isLast: Boolean,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(6.dp)
@@ -202,14 +281,70 @@ fun VideoGridCard(item: VideoItem, info: PlaybackInfo, onClick: () -> Unit) {
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
         )
         Spacer(Modifier.height(6.dp))
-        Text(
-            text = item.name,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(verticalAlignment = Alignment.Top) {
+            Text(
+                text = item.name,
+                color = videoTitleColor(isLast, info.status == PlayStatus.WATCHED),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            VideoMoreMenu(
+                onRename = onRename,
+                onDetails = onDetails,
+                onDelete = onDelete,
+                buttonSize = 32.dp
+            )
+        }
         Spacer(Modifier.height(4.dp))
         VideoChips(item = item, compact = true)
+    }
+}
+
+/** ⋮ বাটন: চাপলে Rename, Details, Delete মেনু খোলে। */
+@Composable
+private fun VideoMoreMenu(
+    onRename: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit,
+    buttonSize: androidx.compose.ui.unit.Dp
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.size(buttonSize)) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = "More options",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                onClick = {
+                    open = false
+                    onRename()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Details") },
+                leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                onClick = {
+                    open = false
+                    onDetails()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Delete") },
+                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                onClick = {
+                    open = false
+                    onDelete()
+                }
+            )
+        }
     }
 }
 
@@ -255,13 +390,17 @@ private fun Thumbnail(item: VideoItem, info: PlaybackInfo, modifier: Modifier) {
             )
         }
 
-        if (info.status == PlayStatus.WATCHED) {
+        AnimatedVisibility(
+            visible = info.status == PlayStatus.WATCHED,
+            modifier = Modifier.align(Alignment.TopEnd),
+            enter = fadeIn(tween(250)) + scaleIn(tween(250)),
+            exit = fadeOut(tween(150)) + scaleOut(tween(150))
+        ) {
             Icon(
                 imageVector = Icons.Filled.CheckCircle,
                 contentDescription = "Watched",
                 tint = Color.White,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
                     .padding(4.dp)
                     .size(18.dp)
             )
@@ -279,7 +418,8 @@ private fun Thumbnail(item: VideoItem, info: PlaybackInfo, modifier: Modifier) {
         )
 
         if (info.status == PlayStatus.IN_PROGRESS && item.durationMs > 0) {
-            val fraction = (info.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f)
+            val target = (info.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f)
+            val fraction by animateFloatAsState(target, tween(400), label = "progress")
             Box(
                 Modifier
                     .align(Alignment.BottomStart)

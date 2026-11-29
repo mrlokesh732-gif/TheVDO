@@ -2,9 +2,12 @@ package com.example.videoplayer.ui
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -74,6 +77,30 @@ fun buildColorScheme(settings: ThemeSettings, systemDark: Boolean): ColorScheme 
         )
     }
     return scheme
+}
+
+/** থিম/রং বদলালে হঠাৎ না বদলে ধীরে ধীরে মিশে যায়। */
+@Composable
+fun animateColorScheme(target: ColorScheme): ColorScheme {
+    @Composable
+    fun anim(color: Color): Color =
+        animateColorAsState(targetValue = color, animationSpec = tween(300), label = "scheme").value
+
+    return target.copy(
+        primary = anim(target.primary),
+        onPrimary = anim(target.onPrimary),
+        primaryContainer = anim(target.primaryContainer),
+        onPrimaryContainer = anim(target.onPrimaryContainer),
+        secondaryContainer = anim(target.secondaryContainer),
+        onSecondaryContainer = anim(target.onSecondaryContainer),
+        background = anim(target.background),
+        onBackground = anim(target.onBackground),
+        surface = anim(target.surface),
+        onSurface = anim(target.onSurface),
+        surfaceVariant = anim(target.surfaceVariant),
+        onSurfaceVariant = anim(target.onSurfaceVariant),
+        outline = anim(target.outline)
+    )
 }
 
 /** থিম পছন্দ ফোনে সংরক্ষণ ও ফেরত পড়ে। */

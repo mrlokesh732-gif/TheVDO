@@ -40,6 +40,24 @@ class ResumeStore(context: Context) {
         prefs.edit().putLong("last_$key", System.currentTimeMillis()).apply()
     }
 
+    /** ভিডিও পুরো দেখা শেষ (যেমন অটো-নেক্সটের সময়): Watched, পজিশন শূন্য। */
+    fun markWatched(key: String) {
+        prefs.edit()
+            .putLong("pos_$key", 0L)
+            .putBoolean("done_$key", true)
+            .putLong("last_$key", System.currentTimeMillis())
+            .apply()
+    }
+
+    /** ভিডিও মুছে ফেলা হলে তার সংরক্ষিত অবস্থা পরিষ্কার করে। */
+    fun clear(key: String) {
+        prefs.edit()
+            .remove("pos_$key")
+            .remove("done_$key")
+            .remove("last_$key")
+            .apply()
+    }
+
     fun save(key: String, positionMs: Long, durationMs: Long) {
         val nearEnd = durationMs > 0 && positionMs > durationMs - END_THRESHOLD_MS
         val alreadyWatched = prefs.getBoolean("done_$key", false)

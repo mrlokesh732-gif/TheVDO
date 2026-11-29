@@ -1,6 +1,15 @@
 package com.example.videoplayer.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -104,7 +113,9 @@ private sealed interface Entry {
 fun LibraryScreen(
     videos: List<VideoItem>,
     playback: Map<String, PlaybackInfo>,
-    onOpenVideo: (VideoItem) -> Unit,
+    onOpenVideo: (VideoItem, List<VideoItem>) -> Unit,
+    onRename: (VideoItem, String) -> Unit,
+    onDelete: (VideoItem) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     var viewMode by rememberSaveable { mutableStateOf(ViewMode.ALL_FOLDERS) }
@@ -115,6 +126,9 @@ fun LibraryScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var openFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var showSheet by rememberSaveable { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<VideoItem?>(null) }
+    var detailsTarget by remember { mutableStateOf<VideoItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<VideoItem?>(null) }
 
     // Back চাপলে: আগে সার্চ বন্ধ, তারপর ফোল্ডার থেকে বের হওয়া
     BackHandler(enabled = openFolder != null) { openFolder = null }
@@ -128,12 +142,15 @@ fun LibraryScreen(
     }
 
     val folders = remember(videos, playback) { buildFolders(videos, info) }
-    val entries = remember(videos, folders, playback, viewMode, sortKey, ascending, query, openFolder) {
-        buildEntries(videos, folders, info, viewMode, sortKey, ascending, query, openFolder)
-    }
 
-    // FOLDERS মোডে ফোল্ডারের নাম পুরো সারি জুড়ে হেডার হিসেবে দেখাবে
-    val headersFullWidth = viewMode == ViewMode.FOLDERS && query.isBlank() && openFolder == null
+    // সবার শেষে চালানো ভিডিও ও তার ফোল্ডার (accent রঙে দেখানো হয়)
+    val lastPlayed: VideoItem? = remember(videos, playback) {
+        videos
+            .filter { (playback[it.uri.toString()]?.lastPlayedMs ?: 0L) > 0L }
+            .maxByOrNull { playback[it.uri.toString()]?.lastPlayedMs ?: 0L }
+    }
+    val lastPlayedUri = lastPlayed?.uri?.toString()
+    val lastPlayedFolder = lastPlayed?.folder
 
     val title = openFolder ?: when (viewMode) {
         ViewMode.ALL_FOLDERS -> "Folders"
@@ -151,7 +168,6 @@ fun LibraryScreen(
     val folderListState = rememberLazyListState()
     val rootGridState = rememberLazyGridState()
     val folderGridState = rememberLazyGridState()
-    val inFolder = openFolder != null
 
     LaunchedEffect(openFolder) {
         if (openFolder != null) {
@@ -161,69 +177,131 @@ fun LibraryScreen(
     }
 
     Box(Modifier.fillMaxSize().systemBarsPadding()) {
-        if (layout == LayoutMode.LIST) {
-            LazyColumn(
-                state = if (inFolder) folderListState else rootListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = headerPadding, bottom = 16.dp)
-            ) {
-                if (entries.isEmpty()) {
-                    item { EmptyText() }
+        // ফোল্ডার খোলা/বন্ধে স্লাইড + ফেড; দুই অবস্থার স্ক্রল আলাদা থাকে
+        AnimatedContent(
+            targetState = openFolder,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                val forward = targetState != null && initialState == null
+                val backward = targetState == null && initialState != null
+                when {
+                    forward ->
+                        (slideInHorizontally(tween(280)) { it / 5 } + fadeIn(tween(280))) togetherWith
+                            (slideOutHorizontally(tween(280)) { -it / 5 } + fadeOut(tween(200)))
+                    backward ->
+                        (slideInHorizontally(tween(280)) { -it / 5 } + fadeIn(tween(280))) togetherWith
+                            (slideOutHorizontally(tween(280)) { it / 5 } + fadeOut(tween(200)))
+                    else -> fadeIn(tween(200)) togetherWith fadeOut(tween(200))
                 }
-                items(entries, key = { it.key }) { entry ->
-                    when (entry) {
-                        is Entry.FolderEntry -> FolderListItem(
-                            folder = entry.folder,
-                            onClick = { openFolder = entry.folder.name }
-                        )
-                        is Entry.VideoEntry -> VideoListItem(
-                            item = entry.item,
-                            info = info(entry.item),
-                            onClick = { onOpenVideo(entry.item) }
-                        )
-                    }
+            },
+            label = "folderTransition"
+        ) { folderName ->
+            val inFolder = folderName != null
+            val entries = remember(
+                videos, folders, playback, viewMode, sortKey, ascending, query, folderName
+            ) {
+                buildEntries(videos, folders, info, viewMode, sortKey, ascending, query, folderName)
+            }
+            // FOLDERS মোডে ফোল্ডারের নাম পুরো সারি জুড়ে হেডার হিসেবে দেখাবে
+            val headersFullWidth = viewMode == ViewMode.FOLDERS && query.isBlank() && folderName == null
+
+            // ক্লিক করা ভিডিও থেকে শুরু করে লিস্টের ক্রমে পরের ভিডিওগুলো চলবে (ফোল্ডারের ভিতরেই)
+            val playlistFor: (VideoItem) -> List<VideoItem> = { clicked ->
+                val shown = entries.filterIsInstance<Entry.VideoEntry>().map { it.item }
+                if (viewMode == ViewMode.FOLDERS && folderName == null && query.isBlank()) {
+                    shown.filter { it.folder == clicked.folder }
+                } else {
+                    shown
                 }
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 160.dp),
-                state = if (inFolder) folderGridState else rootGridState,
+
+            Crossfade(
+                targetState = layout,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = headerPadding, bottom = 16.dp)
-            ) {
-                if (entries.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { EmptyText() }
-                }
-                items(
-                    entries,
-                    key = { it.key },
-                    span = { entry ->
-                        if (entry is Entry.FolderEntry && headersFullWidth) {
-                            GridItemSpan(maxLineSpan)
-                        } else {
-                            GridItemSpan(1)
+                animationSpec = tween(220),
+                label = "layoutTransition"
+            ) { mode ->
+                if (mode == LayoutMode.LIST) {
+                    LazyColumn(
+                        state = if (inFolder) folderListState else rootListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = headerPadding, bottom = 16.dp)
+                    ) {
+                        if (entries.isEmpty()) {
+                            item { EmptyText() }
                         }
-                    }
-                ) { entry ->
-                    when (entry) {
-                        is Entry.FolderEntry -> {
-                            if (headersFullWidth) {
-                                FolderListItem(
+                        items(entries, key = { it.key }) { entry ->
+                            when (entry) {
+                                is Entry.FolderEntry -> FolderListItem(
                                     folder = entry.folder,
-                                    onClick = { openFolder = entry.folder.name }
+                                    highlight = entry.folder.name == lastPlayedFolder,
+                                    onClick = { openFolder = entry.folder.name },
+                                    modifier = Modifier.animateItem()
                                 )
-                            } else {
-                                FolderGridCard(
-                                    folder = entry.folder,
-                                    onClick = { openFolder = entry.folder.name }
+                                is Entry.VideoEntry -> VideoListItem(
+                                    item = entry.item,
+                                    info = info(entry.item),
+                                    isLast = entry.item.uri.toString() == lastPlayedUri,
+                                    onClick = { onOpenVideo(entry.item, playlistFor(entry.item)) },
+                                    onRename = { renameTarget = entry.item },
+                                    onDetails = { detailsTarget = entry.item },
+                                    onDelete = { deleteTarget = entry.item },
+                                    modifier = Modifier.animateItem()
                                 )
                             }
                         }
-                        is Entry.VideoEntry -> VideoGridCard(
-                            item = entry.item,
-                            info = info(entry.item),
-                            onClick = { onOpenVideo(entry.item) }
-                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 160.dp),
+                        state = if (inFolder) folderGridState else rootGridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = headerPadding, bottom = 16.dp)
+                    ) {
+                        if (entries.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) { EmptyText() }
+                        }
+                        items(
+                            entries,
+                            key = { it.key },
+                            span = { entry ->
+                                if (entry is Entry.FolderEntry && headersFullWidth) {
+                                    GridItemSpan(maxLineSpan)
+                                } else {
+                                    GridItemSpan(1)
+                                }
+                            }
+                        ) { entry ->
+                            when (entry) {
+                                is Entry.FolderEntry -> {
+                                    if (headersFullWidth) {
+                                        FolderListItem(
+                                            folder = entry.folder,
+                                            highlight = entry.folder.name == lastPlayedFolder,
+                                            onClick = { openFolder = entry.folder.name },
+                                            modifier = Modifier.animateItem()
+                                        )
+                                    } else {
+                                        FolderGridCard(
+                                            folder = entry.folder,
+                                            highlight = entry.folder.name == lastPlayedFolder,
+                                            onClick = { openFolder = entry.folder.name },
+                                            modifier = Modifier.animateItem()
+                                        )
+                                    }
+                                }
+                                is Entry.VideoEntry -> VideoGridCard(
+                                    item = entry.item,
+                                    info = info(entry.item),
+                                    isLast = entry.item.uri.toString() == lastPlayedUri,
+                                    onClick = { onOpenVideo(entry.item, playlistFor(entry.item)) },
+                                    onRename = { renameTarget = entry.item },
+                                    onDetails = { detailsTarget = entry.item },
+                                    onDelete = { deleteTarget = entry.item },
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -261,6 +339,30 @@ fun LibraryScreen(
             ascending = ascending,
             onAscending = { ascending = it },
             onDismiss = { showSheet = false }
+        )
+    }
+
+    renameTarget?.let { target ->
+        RenameDialog(
+            item = target,
+            onDismiss = { renameTarget = null },
+            onConfirm = { newName ->
+                renameTarget = null
+                onRename(target, newName)
+            }
+        )
+    }
+    detailsTarget?.let { target ->
+        DetailsDialog(item = target, onDismiss = { detailsTarget = null })
+    }
+    deleteTarget?.let { target ->
+        DeleteDialog(
+            item = target,
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget = null
+                onDelete(target)
+            }
         )
     }
 }
@@ -314,39 +416,58 @@ private fun LibraryTopBar(
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (showBack) {
+        AnimatedVisibility(visible = showBack) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
-        } else if (!searchOpen) {
+        }
+        AnimatedVisibility(visible = !showBack && !searchOpen) {
             Spacer(Modifier.width(12.dp))
         }
 
-        if (searchOpen) {
-            SearchField(
-                query = query,
-                onQueryChange = onQueryChange,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onCloseSearch) {
-                Icon(Icons.Filled.Close, contentDescription = "Close search")
-            }
-        } else {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(start = 4.dp)
-            )
-            IconButton(onClick = onSearchClick) {
-                Icon(Icons.Filled.Search, contentDescription = "Search")
-            }
-            IconButton(onClick = onViewClick) {
-                Icon(Icons.Filled.Dashboard, contentDescription = "View")
-            }
-            IconButton(onClick = onSettingsClick) {
-                Icon(Icons.Filled.Settings, contentDescription = "Settings")
+        // সার্চ খোলা/বন্ধে এবং শিরোনাম বদলালে নরম ফেড
+        AnimatedContent(
+            targetState = searchOpen,
+            modifier = Modifier.weight(1f),
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            label = "searchSwap"
+        ) { open ->
+            if (open) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    SearchField(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onCloseSearch) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close search")
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    AnimatedContent(
+                        targetState = title,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
+                        label = "titleSwap"
+                    ) { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onSearchClick) {
+                        Icon(Icons.Filled.Search, contentDescription = "Search")
+                    }
+                    IconButton(onClick = onViewClick) {
+                        Icon(Icons.Filled.Dashboard, contentDescription = "View")
+                    }
+                    IconButton(onClick = onSettingsClick) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                    }
+                }
             }
         }
     }
