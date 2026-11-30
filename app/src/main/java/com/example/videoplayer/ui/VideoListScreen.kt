@@ -57,6 +57,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -70,8 +71,9 @@ import com.example.videoplayer.data.PlaybackInfo
 import com.example.videoplayer.data.VideoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** একটি ফোল্ডারের সারসংক্ষেপ। unplayedCount = যেগুলো এখনো চালানো হয়নি (লাল সংখ্যা)। */
@@ -350,13 +352,18 @@ private fun VideoMoreMenu(
 
 @Composable
 private fun VideoChips(item: VideoItem, compact: Boolean) {
+    // টেক্সট প্রতি recomposition-এ নতুন করে না বানিয়ে মনে রাখা হয়
+    val sizeText = remember(item.sizeBytes) { formatSize(item.sizeBytes) }
+    val dateText = remember(item.dateAddedSec, compact) {
+        if (compact) "" else formatShortDate(item.dateAddedSec)
+    }
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (item.height > 0) InfoChip("${item.height}p")
-        InfoChip(formatSize(item.sizeBytes))
-        if (!compact) InfoChip(formatShortDate(item.dateAddedSec))
+        InfoChip(sizeText)
+        if (!compact) InfoChip(dateText)
     }
 }
 
@@ -370,9 +377,12 @@ private fun Thumbnail(item: VideoItem, info: PlaybackInfo, modifier: Modifier) {
         info.lastPlayedMs == 0L &&
         info.status == PlayStatus.UNWATCHED
 
+    val shape = remember(style.cornerDp) { RoundedCornerShape(style.cornerDp.dp) }
+    val durationText = remember(item.durationMs) { formatTime(item.durationMs) }
+
     Box(
         modifier
-            .clip(RoundedCornerShape(style.cornerDp.dp))
+            .clip(shape)
             .background(ThumbBackground)
     ) {
         ThumbImage(uri = item.uri, modifier = Modifier.fillMaxSize())
@@ -407,7 +417,7 @@ private fun Thumbnail(item: VideoItem, info: PlaybackInfo, modifier: Modifier) {
         }
 
         Text(
-            text = formatTime(item.durationMs),
+            text = durationText,
             color = Color.White,
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier
@@ -419,13 +429,20 @@ private fun Thumbnail(item: VideoItem, info: PlaybackInfo, modifier: Modifier) {
 
         if (info.status == PlayStatus.IN_PROGRESS && item.durationMs > 0) {
             val target = (info.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f)
-            val fraction by animateFloatAsState(target, smoothTween(400), label = "progress")
+            val fraction = animateFloatAsState(target, smoothTween(400), label = "progress")
+            val barColor = MaterialTheme.colorScheme.primary
+            // fraction শুধু draw ধাপে পড়া হয়, তাই animation-এ প্রতি ফ্রেমে recomposition হয় না
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
-                    .fillMaxWidth(fraction)
+                    .fillMaxWidth()
                     .height(3.dp)
-                    .background(MaterialTheme.colorScheme.primary)
+                    .drawBehind {
+                        drawRect(
+                            color = barColor,
+                            size = androidx.compose.ui.geometry.Size(size.width * fraction.value, size.height)
+                        )
+                    }
             )
         }
     }
@@ -531,5 +548,9 @@ private fun ThumbImage(uri: Uri, modifier: Modifier) {
     }
 }
 
+// ফরম্যাটার একবারই তৈরি (আগে প্রতি সারিতে নতুন SimpleDateFormat বানানো হতো)
+private val ShortDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
+
 private fun formatShortDate(epochSec: Long): String =
-    SimpleDateFormat("MMM d", Locale.ENGLISH).format(Date(epochSec * 1000))
+    ShortDateFormatter.format(Instant.ofEpochSecond(epochSec).atZone(ZoneId.systemDefault()))

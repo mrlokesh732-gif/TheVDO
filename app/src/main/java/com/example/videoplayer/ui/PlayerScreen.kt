@@ -371,8 +371,11 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Seek bar আপডেট
-    LaunchedEffect(exoPlayer) {
+    // Seek bar আপডেট: সময় ও seek bar শুধু কন্ট্রোল দেখা গেলেই লাগে, তাই লুকানো থাকলে polling বন্ধ।
+    // কন্ট্রোল আবার এলে effect নতুন করে শুরু হয়ে সাথে সাথে সঠিক মান বসায়।
+    val barVisible = controlsVisible && !locked
+    LaunchedEffect(exoPlayer, barVisible) {
+        if (!barVisible) return@LaunchedEffect
         while (true) {
             if (!seeking) position = exoPlayer.currentPosition
             duration = exoPlayer.duration.coerceAtLeast(0L)

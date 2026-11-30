@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -51,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -63,7 +65,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.example.videoplayer.data.PlaybackInfo
 import com.example.videoplayer.data.VideoItem
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -91,7 +97,21 @@ enum class SortKey(val label: String) {
     RESOLUTION("Resolution")
 }
 
+// প্রতি সারিতে নতুন animation spec বানানো এড়াতে একবারই তৈরি
+private val ItemFadeIn: FiniteAnimationSpec<Float> = smoothTween(250)
+private val ItemPlacement: FiniteAnimationSpec<IntOffset> = smoothTween(300)
+private val ItemFadeOut: FiniteAnimationSpec<Float> = smoothTween(200)
+
+// তথ্য না থাকলে প্রতিবার নতুন PlaybackInfo না বানিয়ে এটিই ব্যবহার হয়
+private val EmptyPlaybackInfo = PlaybackInfo(0L, false, 0L)
+
 /** তালিকার প্রতিটি সারি: হয় ফোল্ডার, নয়তো ভিডিও। */
+/** ফোল্ডারের সারসংক্ষেপ ও সবার শেষে চালানো ভিডিও (ব্যাকগ্রাউন্ডে তৈরি)। */
+private class LibraryModel(val folders: List<FolderSummary>, val lastPlayed: VideoItem?)
+
+/** পর্দায় দেখানোর সারির তালিকা, সাথে ফোল্ডার-হেডার পুরো প্রস্থে হবে কিনা। */
+private class EntryList(val entries: List<Entry>, val headersFullWidth: Boolean)
+
 private sealed interface Entry {
     val key: String
 
@@ -138,18 +158,32 @@ fun LibraryScreen(
         query = ""
     }
 
-    val info: (VideoItem) -> PlaybackInfo = { item ->
-        playback[item.uri.toString()] ?: PlaybackInfo(0L, false, 0L)
+    val info: (VideoItem) -> PlaybackInfo = remember(playback) {
+        { item -> playback[item.uri.toString()] ?: EmptyPlaybackInfo }
     }
 
-    val folders = remember(videos, playback) { buildFolders(videos, info) }
+    // ফোল্ডার/শেষ-চালানো হিসাব ব্যাকগ্রাউন্ডে; প্রথমবার একবার সাথে সাথে (খালি ঝলক এড়াতে)
+    val firstModel = remember { booleanArrayOf(true) }
+    val model by produceState(
+        initialValue = remember { buildModel(videos, playback) },
+        videos,
+        playback
+    ) {
+        if (firstModel[0]) {
+            firstModel[0] = false
+        } else {
+            value = withContext(Dispatchers.Default) { buildModel(videos, playback) }
+        }
+    }
+
+    // সার্চে প্রতি অক্ষরে নয়, টাইপ থামলে তালিকা বদলায়; মুছলে সাথে সাথে
+    val debouncedQuery by produceState(initialValue = query, query) {
+        if (query.isNotBlank()) delay(250)
+        value = query
+    }
 
     // সবার শেষে চালানো ভিডিও ও তার ফোল্ডার (accent রঙে দেখানো হয়)
-    val lastPlayed: VideoItem? = remember(videos, playback) {
-        videos
-            .filter { (playback[it.uri.toString()]?.lastPlayedMs ?: 0L) > 0L }
-            .maxByOrNull { playback[it.uri.toString()]?.lastPlayedMs ?: 0L }
-    }
+    val lastPlayed: VideoItem? = model.lastPlayed
     val lastPlayedUri = lastPlayed?.uri?.toString()
     val lastPlayedFolder = lastPlayed?.folder
 
@@ -204,22 +238,29 @@ fun LibraryScreen(
             label = "folderTransition"
         ) { folderName ->
             val inFolder = folderName != null
-            val entries = remember(
-                videos, folders, playback, viewMode, sortKey, ascending, query, folderName
+            val firstEntries = remember { booleanArrayOf(true) }
+            val entryList by produceState(
+                initialValue = remember {
+                    buildEntryList(videos, model.folders, info, viewMode, sortKey, ascending, debouncedQuery, folderName)
+                },
+                videos, model, viewMode, sortKey, ascending, debouncedQuery
             ) {
-                buildEntries(videos, folders, info, viewMode, sortKey, ascending, query, folderName)
+                if (firstEntries[0]) {
+                    firstEntries[0] = false
+                } else {
+                    value = withContext(Dispatchers.Default) {
+                        buildEntryList(videos, model.folders, info, viewMode, sortKey, ascending, debouncedQuery, folderName)
+                    }
+                }
             }
+            val entries = entryList.entries
             // FOLDERS মোডে ফোল্ডারের নাম পুরো সারি জুড়ে হেডার হিসেবে দেখাবে
-            val headersFullWidth = viewMode == ViewMode.FOLDERS && query.isBlank() && folderName == null
+            val headersFullWidth = entryList.headersFullWidth
 
             // ক্লিক করা ভিডিও থেকে শুরু করে লিস্টের ক্রমে পরের ভিডিওগুলো চলবে (ফোল্ডারের ভিতরেই)
             val playlistFor: (VideoItem) -> List<VideoItem> = { clicked ->
                 val shown = entries.filterIsInstance<Entry.VideoEntry>().map { it.item }
-                if (viewMode == ViewMode.FOLDERS && folderName == null && query.isBlank()) {
-                    shown.filter { it.folder == clicked.folder }
-                } else {
-                    shown
-                }
+                if (headersFullWidth) shown.filter { it.folder == clicked.folder } else shown
             }
 
             Crossfade(
@@ -237,17 +278,17 @@ fun LibraryScreen(
                         if (entries.isEmpty()) {
                             item { EmptyText() }
                         }
-                        items(entries, key = { it.key }) { entry ->
+                        items(
+                            entries,
+                            key = { it.key },
+                            contentType = { if (it is Entry.FolderEntry) "folder" else "video" }
+                        ) { entry ->
                             when (entry) {
                                 is Entry.FolderEntry -> FolderListItem(
                                     folder = entry.folder,
                                     highlight = entry.folder.name == lastPlayedFolder,
                                     onClick = { openFolder = entry.folder.name },
-                                    modifier = Modifier.animateItem(
-                                        fadeInSpec = smoothTween(250),
-                                        placementSpec = smoothTween(300),
-                                        fadeOutSpec = smoothTween(200)
-                                    )
+                                    modifier = Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemPlacement, fadeOutSpec = ItemFadeOut)
                                 )
                                 is Entry.VideoEntry -> VideoListItem(
                                     item = entry.item,
@@ -257,11 +298,7 @@ fun LibraryScreen(
                                     onRename = { renameTarget = entry.item },
                                     onDetails = { detailsTarget = entry.item },
                                     onDelete = { deleteTarget = entry.item },
-                                    modifier = Modifier.animateItem(
-                                        fadeInSpec = smoothTween(250),
-                                        placementSpec = smoothTween(300),
-                                        fadeOutSpec = smoothTween(200)
-                                    )
+                                    modifier = Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemPlacement, fadeOutSpec = ItemFadeOut)
                                 )
                             }
                         }
@@ -279,6 +316,7 @@ fun LibraryScreen(
                         items(
                             entries,
                             key = { it.key },
+                            contentType = { if (it is Entry.FolderEntry) "folder" else "video" },
                             span = { entry ->
                                 if (entry is Entry.FolderEntry && headersFullWidth) {
                                     GridItemSpan(maxLineSpan)
@@ -294,22 +332,14 @@ fun LibraryScreen(
                                             folder = entry.folder,
                                             highlight = entry.folder.name == lastPlayedFolder,
                                             onClick = { openFolder = entry.folder.name },
-                                            modifier = Modifier.animateItem(
-                                        fadeInSpec = smoothTween(250),
-                                        placementSpec = smoothTween(300),
-                                        fadeOutSpec = smoothTween(200)
-                                    )
+                                            modifier = Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemPlacement, fadeOutSpec = ItemFadeOut)
                                         )
                                     } else {
                                         FolderGridCard(
                                             folder = entry.folder,
                                             highlight = entry.folder.name == lastPlayedFolder,
                                             onClick = { openFolder = entry.folder.name },
-                                            modifier = Modifier.animateItem(
-                                        fadeInSpec = smoothTween(250),
-                                        placementSpec = smoothTween(300),
-                                        fadeOutSpec = smoothTween(200)
-                                    )
+                                            modifier = Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemPlacement, fadeOutSpec = ItemFadeOut)
                                         )
                                     }
                                 }
@@ -321,11 +351,7 @@ fun LibraryScreen(
                                     onRename = { renameTarget = entry.item },
                                     onDetails = { detailsTarget = entry.item },
                                     onDelete = { deleteTarget = entry.item },
-                                    modifier = Modifier.animateItem(
-                                        fadeInSpec = smoothTween(250),
-                                        placementSpec = smoothTween(300),
-                                        fadeOutSpec = smoothTween(200)
-                                    )
+                                    modifier = Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemPlacement, fadeOutSpec = ItemFadeOut)
                                 )
                             }
                         }
@@ -643,6 +669,37 @@ private fun <T> OptionRow(
 
 // ---------- Data building and sorting ----------
 
+private fun buildModel(
+    videos: List<VideoItem>,
+    playback: Map<String, PlaybackInfo>
+): LibraryModel {
+    val info: (VideoItem) -> PlaybackInfo = { playback[it.uri.toString()] ?: EmptyPlaybackInfo }
+    var last: VideoItem? = null
+    var lastMs = 0L
+    for (v in videos) {
+        val ms = info(v).lastPlayedMs
+        if (ms > lastMs) {
+            lastMs = ms
+            last = v
+        }
+    }
+    return LibraryModel(buildFolders(videos, info), last)
+}
+
+private fun buildEntryList(
+    videos: List<VideoItem>,
+    folders: List<FolderSummary>,
+    info: (VideoItem) -> PlaybackInfo,
+    viewMode: ViewMode,
+    sortKey: SortKey,
+    ascending: Boolean,
+    query: String,
+    openFolder: String?
+): EntryList = EntryList(
+    entries = buildEntries(videos, folders, info, viewMode, sortKey, ascending, query, openFolder),
+    headersFullWidth = viewMode == ViewMode.FOLDERS && query.isBlank() && openFolder == null
+)
+
 private fun buildFolders(
     videos: List<VideoItem>,
     info: (VideoItem) -> PlaybackInfo
@@ -699,10 +756,13 @@ private fun buildEntries(
         ViewMode.FILES -> sortVideos(videos, sortKey, ascending, info)
             .forEach { add(Entry.VideoEntry(it)) }
 
-        ViewMode.FOLDERS -> sortFolders(folders, sortKey, ascending).forEach { folder ->
+        ViewMode.FOLDERS -> {
+          val byFolder = videos.groupBy { it.folder }
+          sortFolders(folders, sortKey, ascending).forEach { folder ->
             add(Entry.FolderEntry(folder))
-            sortVideos(videos.filter { it.folder == folder.name }, sortKey, ascending, info)
+            sortVideos(byFolder[folder.name].orEmpty(), sortKey, ascending, info)
                 .forEach { add(Entry.VideoEntry(it)) }
+          }
         }
     }
 }
