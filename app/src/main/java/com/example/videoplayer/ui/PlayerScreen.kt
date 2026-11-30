@@ -87,7 +87,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.widget.Toast
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.VideoSize
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -144,7 +148,18 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
 
     // ---------- Player ----------
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
+        ExoPlayer.Builder(context)
+            // অডিও ফোকাস: ফোন কল/অন্য অ্যাপের শব্দে নিজে থেমে যায়, ফোকাস ফিরলে আগে চললে আবার চলে
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            )
+            // হেডফোন খুললে/ব্লুটুথ কাটলে সাথে সাথে pause
+            .setHandleAudioBecomingNoisy(true)
+            .build().apply {
             val mediaItems = items.map {
                 MediaItem.Builder().setUri(it.uri).setMediaId(it.uri.toString()).build()
             }
@@ -228,6 +243,8 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
             if (forward) SeekParameters.NEXT_SYNC else SeekParameters.PREVIOUS_SYNC
         )
         exoPlayer.seekTo(target)
+        // seek-এর নির্দেশ পাঠানোর পরেই EXACT-এ ফেরানো (নির্দেশ ক্রম মেনে চলে), যাতে পরের seek keyframe-এ আটকে না যায়
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
 
         // seek শেষ হলে (বা ৩০০ms পরে) animation দেখাবে
         skipPending = true
@@ -259,16 +276,26 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     }
 
     fun saveCurrent() {
+        // ত্রুটির অবস্থায় পজিশন ০ হয়ে থাকে; তখন সেভ করলে আগের resume জায়গা মুছে যেত
+        if (exoPlayer.playerError != null) return
         exoPlayer.currentMediaItem?.mediaId?.let { id ->
             resumeStore.save(id, exoPlayer.currentPosition, exoPlayer.duration)
         }
     }
 
     // বন্ধ করার আগেই পজিশন সেভ, যাতে লিস্টে ফিরেই সঠিক অবস্থা দেখা যায়
+    // একবারই বের হওয়া: Back, ভিডিও শেষ বা ত্রুটি একসাথে এলে দুইবার navigate হয় না
+    val leftScreen = remember { booleanArrayOf(false) }
+    fun leave() {
+        if (leftScreen[0]) return
+        leftScreen[0] = true
+        onBackState()
+    }
+
     fun closePlayer() {
         exoPlayer.pause()
         saveCurrent()
-        onBackState()
+        leave()
     }
 
     fun applyVideoSize(size: VideoSize) {
@@ -345,7 +372,19 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
                 if (playbackState == Player.STATE_ENDED) {
                     exoPlayer.currentMediaItem?.mediaId?.let { resumeStore.markWatched(it) }
                     exoPlayer.pause()
-                    onBackState()
+                    leave()
+                }
+            }
+
+            // চালানো যায় না এমন/নষ্ট ফাইল: বার্তা দেখিয়ে পরেরটি চালায়, না থাকলে লিস্টে ফেরে
+            override fun onPlayerError(error: PlaybackException) {
+                Toast.makeText(context, "This video can't be played", Toast.LENGTH_SHORT).show()
+                if (exoPlayer.hasNextMediaItem()) {
+                    exoPlayer.seekToNextMediaItem()
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                } else {
+                    leave()
                 }
             }
         }
@@ -380,6 +419,14 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
             if (!seeking) position = exoPlayer.currentPosition
             duration = exoPlayer.duration.coerceAtLeast(0L)
             delay(250)
+        }
+    }
+
+    // চলার সময় প্রতি ১৫ সেকেন্ডে পজিশন সেভ: অ্যাপ হঠাৎ বন্ধ হলেও কাছাকাছি জায়গা থেকে শুরু হবে
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            delay(15_000)
+            saveCurrent()
         }
     }
 
@@ -478,7 +525,9 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
                     player = exoPlayer
                 }
             },
-            update = { view -> view.resizeMode = RESIZE_MODES[resizeIndex].first }
+            update = { view -> view.resizeMode = RESIZE_MODES[resizeIndex].first },
+            // স্ক্রিন ছাড়লে view থেকে player সরানো: surface ও listener ঝুলে থাকে না
+            onRelease = { view -> view.player = null }
         )
 
         // Gesture layer: বাঁ পাশ = brightness + double tap back, ডান পাশ = volume + double tap forward
