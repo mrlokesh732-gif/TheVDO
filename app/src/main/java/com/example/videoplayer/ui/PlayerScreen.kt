@@ -275,11 +275,11 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
         poke()
     }
 
-    fun saveCurrent() {
+    fun saveCurrent(touchLast: Boolean = true) {
         // ত্রুটির অবস্থায় পজিশন ০ হয়ে থাকে; তখন সেভ করলে আগের resume জায়গা মুছে যেত
         if (exoPlayer.playerError != null) return
         exoPlayer.currentMediaItem?.mediaId?.let { id ->
-            resumeStore.save(id, exoPlayer.currentPosition, exoPlayer.duration)
+            resumeStore.save(id, exoPlayer.currentPosition, exoPlayer.duration, touchLast)
         }
     }
 
@@ -344,6 +344,10 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                     oldPosition.mediaItem?.mediaId?.let { resumeStore.markWatched(it) }
+                }
+                // seek হলে (বিশেষ করে থামানো অবস্থায়) seek bar সাথে সাথে নতুন জায়গায়
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && !seeking) {
+                    position = exoPlayer.currentPosition
                 }
                 // skip সম্পন্ন: এবার +10 / -10 animation
                 if (reason == Player.DISCONTINUITY_REASON_SEEK && skipPending) {
@@ -418,7 +422,8 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
         while (true) {
             if (!seeking) position = exoPlayer.currentPosition
             duration = exoPlayer.duration.coerceAtLeast(0L)
-            delay(250)
+            // থামানো অবস্থায় অবস্থান প্রায় বদলায় না; seek হলে listener সাথে সাথে আপডেট করে
+            delay(if (isPlaying) 250L else 500L)
         }
     }
 
@@ -426,7 +431,7 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     LaunchedEffect(isPlaying) {
         while (isPlaying) {
             delay(15_000)
-            saveCurrent()
+            saveCurrent(touchLast = false)
         }
     }
 

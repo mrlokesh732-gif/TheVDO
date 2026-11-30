@@ -58,17 +58,30 @@ class ResumeStore(context: Context) {
             .apply()
     }
 
-    fun save(key: String, positionMs: Long, durationMs: Long) {
+    /**
+     * touchLast = false হলে "শেষ চালানোর সময়" বদলায় না (চলার মাঝে নিয়মিত সেভের জন্য)।
+     * যে মান আগের মতোই, তা আবার লেখা হয় না — ডিস্কে লেখা কমে, সংরক্ষিত তথ্য একই থাকে।
+     */
+    fun save(key: String, positionMs: Long, durationMs: Long, touchLast: Boolean = true) {
         val nearEnd = durationMs > 0 && positionMs > durationMs - END_THRESHOLD_MS
-        val alreadyWatched = prefs.getBoolean("done_$key", false)
+        val newPos = if (nearEnd || positionMs <= 0) 0L else positionMs
+        val newDone = prefs.getBoolean("done_$key", false) || nearEnd
 
         val editor = prefs.edit()
-            .putLong("pos_$key", if (nearEnd || positionMs <= 0) 0L else positionMs)
-            .putBoolean("done_$key", alreadyWatched || nearEnd)
-        if (positionMs > 0) {
-            editor.putLong("last_$key", System.currentTimeMillis())
+        var changed = false
+        if (prefs.getLong("pos_$key", 0L) != newPos) {
+            editor.putLong("pos_$key", newPos)
+            changed = true
         }
-        editor.apply()
+        if (prefs.getBoolean("done_$key", false) != newDone) {
+            editor.putBoolean("done_$key", newDone)
+            changed = true
+        }
+        if (touchLast && positionMs > 0) {
+            editor.putLong("last_$key", System.currentTimeMillis())
+            changed = true
+        }
+        if (changed) editor.apply()
     }
 
     private companion object {

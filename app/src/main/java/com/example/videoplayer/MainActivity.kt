@@ -73,6 +73,7 @@ import com.example.videoplayer.ui.ThemeStore
 import com.example.videoplayer.ui.appStyleFor
 import com.example.videoplayer.ui.buildColorScheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
@@ -253,13 +254,21 @@ fun AppRoot(initialUri: String?) {
     var playback by remember { mutableStateOf<Map<String, PlaybackInfo>>(emptyMap()) }
     val current = selectedUri
     LaunchedEffect(videos, current) {
-        playback = withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             videos.associate { it.uri.toString() to resumeStore.info(it.uri.toString()) }
         }
+        // কিছু না বদলালে state বদলানো হয় না: তালিকা আবার হিসাব হয় না
+        if (loaded != playback) playback = loaded
     }
 
     // ---------- Rename / Delete ----------
     val scope = rememberCoroutineScope()
+    // নতুন ফোল্ডার/প্লেলিস্টে গেলে আগের মাপার কাজ বাতিল (যা মাপা হয়েছে তা সেভ থাকে)
+    val prefetchJob = remember { arrayOfNulls<Job>(1) }
+    fun startPrefetch(list: List<VideoItem>) {
+        prefetchJob[0]?.cancel()
+        prefetchJob[0] = scope.launch { shapeCache.prefetch(list) }
+    }
     var pendingPermission by remember { mutableStateOf<PendingPermission?>(null) }
     var retryOp by remember { mutableStateOf<PendingOp?>(null) }
 
@@ -348,10 +357,10 @@ fun AppRoot(initialUri: String?) {
                                     }
                                     selectedUri = item.uri.toString()
                                     // বাকি প্লেলিস্টের মাপ ব্যাকগ্রাউন্ডে (অটো-নেক্সটের জন্য)
-                                    shapeCache.prefetch(list)
+                                    startPrefetch(list)
                                 }
                             },
-                            onFolderOpened = { list -> scope.launch { shapeCache.prefetch(list) } },
+                            onFolderOpened = { list -> startPrefetch(list) },
                             onRename = { item, newName -> startOp(PendingOp.Rename(item, newName)) },
                             onDelete = { item -> startOp(PendingOp.Delete(item)) },
                             onOpenSettings = { settingsOpen = true }

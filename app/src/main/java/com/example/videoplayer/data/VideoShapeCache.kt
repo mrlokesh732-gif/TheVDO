@@ -21,6 +21,12 @@ class VideoShapeCache(context: Context) {
     private val prefs = appContext.getSharedPreferences("video_shape", Context.MODE_PRIVATE)
     private val memory = ConcurrentHashMap<String, Boolean>()
 
+    // এই চালুর সময়ে মাপা যায়নি এমন ভিডিও (নষ্ট ফাইল): বারবার চেষ্টা হয় না; ডিস্কে সেভ হয় না
+    private val unmeasurable = ConcurrentHashMap.newKeySet<String>()
+
+    // এখন মাপা চলছে এমন ভিডিও: একই ভিডিও দুই prefetch-এ একসাথে মাপা হয় না
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+
     // ফাইল বদলালে (সাইজ আলাদা হলে) আবার মাপা হয়
     private fun keyOf(item: VideoItem) = "${item.id}_${item.sizeBytes}"
 
@@ -45,27 +51,42 @@ class VideoShapeCache(context: Context) {
 
     /** তালিকার না-মাপা ভিডিওগুলো একসাথে কয়েকটি করে মাপে। */
     suspend fun prefetch(items: List<VideoItem>) {
-        val missing = items.filter { get(it) == null }
+        val missing = items.filter { item ->
+            val key = keyOf(item)
+            get(item) == null && key !in unmeasurable && inFlight.add(key)
+        }
         if (missing.isEmpty()) return
 
-        val measured = coroutineScope {
-            val limit = Semaphore(4)
-            missing.map { item ->
-                async(Dispatchers.IO) {
-                    limit.withPermit {
-                        measureNow(item)?.let { item to it }
+        val done = java.util.concurrent.ConcurrentLinkedQueue<Pair<VideoItem, Boolean>>()
+        try {
+            coroutineScope {
+                // ব্যাকগ্রাউন্ড কাজ, তাড়া নেই: একসাথে ২টি (ব্যাটারি ও গরম কম)
+                val limit = Semaphore(2)
+                missing.map { item ->
+                    async(Dispatchers.IO) {
+                        limit.withPermit {
+                            val portrait = measureNow(item)
+                            if (portrait != null) {
+                                memory[keyOf(item)] = portrait
+                                done.add(item to portrait)
+                            } else {
+                                unmeasurable.add(keyOf(item))
+                            }
+                        }
                     }
+                }.awaitAll()
+            }
+        } finally {
+            // শেষ হোক বা বাতিল: যা মাপা হয়েছে একবারে সেভ, আর in-flight তালিকা পরিষ্কার
+            if (done.isNotEmpty()) {
+                val editor = prefs.edit()
+                done.forEach { (item, portrait) ->
+                    editor.putString(keyOf(item), if (portrait) "p" else "l")
                 }
-            }.awaitAll()
+                editor.apply()
+            }
+            missing.forEach { inFlight.remove(keyOf(it)) }
         }
-
-        // সব ফল একসাথে একবারে সেভ
-        val editor = prefs.edit()
-        measured.filterNotNull().forEach { (item, portrait) ->
-            memory[keyOf(item)] = portrait
-            editor.putString(keyOf(item), if (portrait) "p" else "l")
-        }
-        editor.apply()
     }
 
     private fun measureNow(item: VideoItem): Boolean? {
