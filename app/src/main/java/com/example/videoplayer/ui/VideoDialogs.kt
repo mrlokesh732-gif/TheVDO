@@ -12,11 +12,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.videoplayer.data.VideoItem
+import com.example.videoplayer.data.VideoRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -86,6 +91,11 @@ fun DeleteDialog(
 fun DetailsDialog(item: VideoItem, onDismiss: () -> Unit) {
     val dateText = SimpleDateFormat("d MMM yyyy, hh:mm a", Locale.ENGLISH)
         .format(Date(item.dateAddedSec * 1000))
+    // path ডায়ালগ খুললে ব্যাকগ্রাউন্ডে আনা হয় (তালিকার প্রতি সারিতে রাখা হয় না)
+    val context = LocalContext.current
+    val path by produceState(initialValue = "", item.uri) {
+        value = withContext(Dispatchers.IO) { VideoRepository.pathOf(context, item.uri) }
+    }
     val resolution = if (item.width > 0 && item.height > 0) {
         "${item.width} × ${item.height}"
     } else {
@@ -106,7 +116,7 @@ fun DetailsDialog(item: VideoItem, onDismiss: () -> Unit) {
                 DetailRow("Duration", formatTime(item.durationMs))
                 DetailRow("Date added", dateText)
                 DetailRow("Folder", item.folder)
-                if (item.path.isNotEmpty()) DetailRow("Path", item.path)
+                if (path.isNotEmpty()) DetailRow("Path", path)
             }
         },
         confirmButton = {

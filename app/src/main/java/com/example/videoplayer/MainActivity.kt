@@ -73,6 +73,17 @@ import com.example.videoplayer.ui.ThemeStore
 import com.example.videoplayer.ui.appStyleFor
 import com.example.videoplayer.ui.buildColorScheme
 import kotlinx.coroutines.Dispatchers
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
@@ -127,6 +138,19 @@ fun AppRoot(initialUri: String?) {
         granted = ContextCompat.checkSelfPermission(context, readPermission) ==
             PackageManager.PERMISSION_GRANTED
     }
+    // অনুমতি Settings থেকে বদলে অ্যাপে ফিরলে আবার যাচাই (PermissionScreen-এ আটকে না থাকতে)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val now = ContextCompat.checkSelfPermission(context, readPermission) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (now != granted) granted = now
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(granted) {
         if (granted && legacyWrite &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -176,13 +200,48 @@ fun AppRoot(initialUri: String?) {
         }
     }
 
-    // refreshTick বাড়লে ভিডিওর তালিকা আবার পড়া হয় (Rename/Delete-এর পরে)
+    // refreshTick বাড়লে ভিডিওর তালিকা আবার পড়া হয় (Rename/Delete বা বাইরের পরিবর্তনের পরে)
     var refreshTick by remember { mutableIntStateOf(0) }
-    val videos by produceState(initialValue = emptyList<VideoItem>(), granted, refreshTick) {
-        value = if (granted) {
-            withContext(Dispatchers.IO) { VideoRepository.loadVideos(context) }
+    val videos by produceState(
+        initialValue = if (granted) VideoRepository.cachedVideos() else emptyList<VideoItem>(),
+        granted,
+        refreshTick
+    ) {
+        if (granted) {
+            val loaded = try {
+                withContext(Dispatchers.IO) { VideoRepository.loadVideos(context) { ensureActive() } }
+            } catch (e: SecurityException) {
+                null // অনুমতি চলে গেছে: আগের তালিকা থাকবে, পরের ON_RESUME-এ যাচাই হবে
+            }
+            // একই তালিকা এলে state বদলানো হয় না, তাই নিচের সব হিসাব আবার চলে না
+            if (loaded != null && loaded != value) value = loaded
         } else {
-            emptyList()
+            VideoRepository.clearCache()
+            value = emptyList()
+        }
+    }
+
+    // অন্য অ্যাপ/ক্যামেরা/ডাউনলোডে ভিডিও যোগ, মোছা বা বদলালে MediaStore জানায়
+    var mediaChangeTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(granted) {
+        if (!granted) return@DisposableEffect onDispose { }
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                mediaChangeTick++
+            }
+        }
+        context.contentResolver.registerContentObserver(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
+        )
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    // একসাথে অনেক পরিবর্তন এলে (নতুন tick আসলে এই effect নতুন করে শুরু হয়) একবারই পড়া হয়;
+    // অ্যাপ স্ক্রিনে না থাকলে ফিরে আসা পর্যন্ত অপেক্ষা
+    LaunchedEffect(mediaChangeTick) {
+        if (mediaChangeTick > 0) {
+            delay(700)
+            lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            refreshTick++
         }
     }
 

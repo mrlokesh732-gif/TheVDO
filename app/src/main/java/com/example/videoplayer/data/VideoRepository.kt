@@ -18,8 +18,7 @@ data class VideoItem(
     val sizeBytes: Long,
     val width: Int,
     val height: Int,
-    val dateAddedSec: Long,
-    val path: String
+    val dateAddedSec: Long
 )
 
 /** Rename/Delete-এর ফলাফল। */
@@ -35,9 +34,23 @@ sealed interface OpResult {
 
 object VideoRepository {
 
-    /** ফোনের সব লোকাল ভিডিও MediaStore থেকে পড়ে। */
+    // সর্বশেষ পড়া তালিকা: Activity নতুন করে তৈরি হলে খালি স্ক্রিন না দেখিয়ে সাথে সাথে দেখানো যায়
+    @Volatile
+    private var cached: List<VideoItem>? = null
+
+    fun cachedVideos(): List<VideoItem> = cached ?: emptyList()
+
+    fun clearCache() {
+        cached = null
+    }
+
+    /**
+     * ফোনের সব লোকাল ভিডিও MediaStore থেকে পড়ে (ব্যাকগ্রাউন্ড থ্রেডে ডাকতে হবে)।
+     * checkActive মাঝে মাঝে ডাকা হয়; সেখানে ensureActive() দিলে পুরনো পড়া বাতিল হয়।
+     * path এখানে পড়া হয় না (প্রতি সারিতে লম্বা string); Details খুললে pathOf() দিয়ে আনা হয়।
+     */
     @Suppress("DEPRECATION")
-    fun loadVideos(context: Context): List<VideoItem> {
+    fun loadVideos(context: Context, checkActive: () -> Unit = {}): List<VideoItem> {
         val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
@@ -47,11 +60,12 @@ object VideoRepository {
             MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.WIDTH,
             MediaStore.Video.Media.HEIGHT,
-            MediaStore.Video.Media.DATE_ADDED,
-            MediaStore.Video.Media.DATA
+            MediaStore.Video.Media.DATE_ADDED
         )
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
-        val result = mutableListOf<VideoItem>()
+        val result = ArrayList<VideoItem>()
+        // একই ফোল্ডারের নাম বারবার আলাদা String না বানিয়ে একটিই ব্যবহার
+        val folderPool = HashMap<String, String>()
 
         context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
@@ -62,25 +76,38 @@ object VideoRepository {
             val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
             val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
             val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
-            val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATA)
 
+            result.ensureCapacity(cursor.count)
+            var n = 0
             while (cursor.moveToNext()) {
+                if ((n++ and 511) == 511) checkActive()
                 val id = cursor.getLong(idCol)
+                val folderName = cursor.getString(folderCol) ?: "Other"
                 result += VideoItem(
                     id = id,
                     uri = ContentUris.withAppendedId(collection, id),
                     name = cursor.getString(nameCol) ?: "Unknown",
-                    folder = cursor.getString(folderCol) ?: "Other",
+                    folder = folderPool.getOrPut(folderName) { folderName },
                     durationMs = cursor.getLong(durationCol),
                     sizeBytes = cursor.getLong(sizeCol),
                     width = cursor.getInt(widthCol),
                     height = cursor.getInt(heightCol),
-                    dateAddedSec = cursor.getLong(dateCol),
-                    path = cursor.getString(dataCol) ?: ""
+                    dateAddedSec = cursor.getLong(dateCol)
                 )
             }
         }
+        cached = result
         return result
+    }
+
+    /** একটি ভিডিওর ফাইল path (Details-এর জন্য)। না পেলে খালি string। ব্যাকগ্রাউন্ড থ্রেডে ডাকতে হবে। */
+    @Suppress("DEPRECATION")
+    fun pathOf(context: Context, uri: Uri): String = try {
+        context.contentResolver.query(
+            uri, arrayOf(MediaStore.Video.Media.DATA), null, null, null
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) ?: "" else "" } ?: ""
+    } catch (e: Exception) {
+        ""
     }
 
     /** ভিডিওর নাম বদলায় (এক্সটেনশনসহ পুরো নাম দিতে হবে)। */
