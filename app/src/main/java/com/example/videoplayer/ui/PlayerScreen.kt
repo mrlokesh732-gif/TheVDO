@@ -2,6 +2,7 @@ package com.example.videoplayer.ui
 
 import android.app.Activity
 import android.content.Context
+import android.os.SystemClock
 import android.content.res.Resources
 import android.provider.Settings
 import android.content.pm.ActivityInfo
@@ -27,8 +28,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextAlign
@@ -87,6 +91,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.VideoSize
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.videoplayer.data.ResumeStore
@@ -94,6 +99,9 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private const val SEEK_STEP_MS = 10_000L
+
+/** স্ক্রিনে চেপে ধরে রাখলে এই স্পিডে চলে। */
+private const val HOLD_SPEED = 2f
 private const val CONTROLS_HIDE_DELAY_MS = 3_000L
 
 private const val SPEED_MIN = 0.25f
@@ -157,6 +165,15 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     var locked by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1f) }
     var speedPanelOpen by remember { mutableStateOf(false) }
+    // চেপে ধরলে 2x
+    var holdingFast by remember { mutableStateOf(false) }
+    // Double-tap skip-এর animation (+10 / -10): কোনো কন্ট্রোল বা ছায়া আসে না
+    var skipForward by remember { mutableStateOf(true) }
+    var skipTotal by remember { mutableIntStateOf(0) }
+    var skipVisible by remember { mutableStateOf(false) }
+    var skipPending by remember { mutableStateOf(false) }
+    var skipTick by remember { mutableIntStateOf(0) }
+    var lastSkipAt by remember { mutableLongStateOf(0L) }
     var resizeIndex by remember { mutableIntStateOf(0) }
     var indicator by remember { mutableStateOf<String?>(null) }
     var indicatorText by remember { mutableStateOf("") }
@@ -190,8 +207,47 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
 
     fun seekBy(deltaMs: Long) {
         val target = (exoPlayer.currentPosition + deltaMs).coerceAtLeast(0L)
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
         exoPlayer.seekTo(target)
         poke()
+    }
+
+    // Double-tap skip: কন্ট্রোল না দেখিয়ে, সবচেয়ে কাছের keyframe-এ লাফ (দ্রুত)
+    fun doubleTapSkip(forward: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val sameRun = skipTotal != 0 && skipForward == forward && now - lastSkipAt < 1200L
+        skipTotal = if (sameRun) skipTotal + 10 else 10
+        skipForward = forward
+        lastSkipAt = now
+
+        val delta = if (forward) SEEK_STEP_MS else -SEEK_STEP_MS
+        var target = (exoPlayer.currentPosition + delta).coerceAtLeast(0L)
+        val dur = exoPlayer.duration
+        if (dur > 0) target = target.coerceAtMost(dur)
+        exoPlayer.setSeekParameters(
+            if (forward) SeekParameters.NEXT_SYNC else SeekParameters.PREVIOUS_SYNC
+        )
+        exoPlayer.seekTo(target)
+
+        // seek শেষ হলে (বা ৩০০ms পরে) animation দেখাবে
+        skipPending = true
+        skipTick++
+    }
+
+    fun startHold() {
+        if (locked || holdingFast) return
+        holdingFast = true
+        controlsVisible = false
+        speedPanelOpen = false
+        exoPlayer.setPlaybackSpeed(HOLD_SPEED)
+        // pause থাকলেও চলবে; ছাড়লে ভিডিও চলতেই থাকবে
+        exoPlayer.play()
+    }
+
+    fun endHold() {
+        if (!holdingFast) return
+        holdingFast = false
+        exoPlayer.setPlaybackSpeed(speed)
     }
 
     fun setSpeed(value: Float) {
@@ -262,6 +318,11 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                     oldPosition.mediaItem?.mediaId?.let { resumeStore.markWatched(it) }
                 }
+                // skip সম্পন্ন: এবার +10 / -10 animation
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && skipPending) {
+                    skipPending = false
+                    skipVisible = true
+                }
             }
 
             // পরের ভিডিও চালু হলে: শিরোনাম বদলানো, "দেখা" হিসেবে গণ্য, আগের জায়গা থাকলে সেখান থেকে
@@ -301,6 +362,7 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
+                endHold()
                 exoPlayer.pause()
                 saveCurrent()
             }
@@ -323,6 +385,24 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
         if (controlsVisible && isPlaying) {
             delay(CONTROLS_HIDE_DELAY_MS)
             controlsVisible = false
+        }
+    }
+
+    // seek-এর callback না এলেও ৩০০ms পরে animation দেখাবে
+    LaunchedEffect(skipTick) {
+        if (skipTick > 0) {
+            delay(300)
+            if (skipPending) {
+                skipPending = false
+                skipVisible = true
+            }
+        }
+    }
+    // animation কিছুক্ষণ পর নিজে মিলিয়ে যাবে; পরপর tap করলে সময় বাড়ে
+    LaunchedEffect(skipVisible, skipTick) {
+        if (skipVisible) {
+            delay(700)
+            skipVisible = false
         }
     }
 
@@ -399,25 +479,78 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
         )
 
         // Gesture layer: বাঁ পাশ = brightness + double tap back, ডান পাশ = volume + double tap forward
+        // চেপে ধরলে 2x; কিনারা থেকে শুরু হওয়া swipe (সিস্টেমের) উপেক্ষা করা হয়
         Row(Modifier.fillMaxSize()) {
             GestureZone(
                 locked = locked,
+                outerLeft = true,
                 onTap = { if (controlsVisible) controlsVisible = false else poke() },
-                onDoubleTap = {
-                    seekBy(-SEEK_STEP_MS)
-                    indicator = "-10s"
-                },
-                onVerticalDrag = { fraction -> applyBrightness(fraction) }
+                onDoubleTap = { doubleTapSkip(forward = false) },
+                onHoldStart = { startHold() },
+                onHoldEnd = { endHold() },
+                onVerticalDrag = { fraction -> if (!holdingFast) applyBrightness(fraction) }
             )
             GestureZone(
                 locked = locked,
+                outerLeft = false,
                 onTap = { if (controlsVisible) controlsVisible = false else poke() },
-                onDoubleTap = {
-                    seekBy(SEEK_STEP_MS)
-                    indicator = "+10s"
-                },
-                onVerticalDrag = { fraction -> applyVolume(fraction) }
+                onDoubleTap = { doubleTapSkip(forward = true) },
+                onHoldStart = { startHold() },
+                onHoldEnd = { endHold() },
+                onVerticalDrag = { fraction -> if (!holdingFast) applyVolume(fraction) }
             )
+        }
+
+        // Double-tap skip animation: ছায়া/বক্স ছাড়া, শুধু আইকন ও সংখ্যা, যে পাশে tap করা হয়েছে সেখানে
+        AnimatedVisibility(
+            visible = skipVisible,
+            modifier = Modifier
+                .align(if (skipForward) Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(horizontal = 56.dp),
+            enter = fadeIn(smoothTween(120)) + scaleIn(smoothTween(160), initialScale = 0.8f),
+            exit = fadeOut(smoothTween(250))
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = if (skipForward) Icons.Filled.FastForward else Icons.Filled.FastRewind,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(40.dp)
+                )
+                Text(
+                    text = if (skipForward) "+$skipTotal" else "-$skipTotal",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        shadow = Shadow(color = Color.Black, blurRadius = 8f)
+                    )
+                )
+            }
+        }
+
+        // চেপে ধরলে ছোট "2.00x" লেখা; কন্ট্রোল আসে না
+        AnimatedVisibility(
+            visible = holdingFast,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(top = 24.dp),
+            enter = fadeIn(smoothTween(150)),
+            exit = fadeOut(smoothTween(200))
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text("${formatSpeed(HOLD_SPEED)}x", color = Color.White)
+                Icon(
+                    imageVector = Icons.Filled.FastForward,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.padding(start = 6.dp).size(18.dp)
+                )
+            }
         }
 
         // Gesture indicator (Brightness 40%, Volume 70% ইত্যাদি)
@@ -518,6 +651,7 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
                         poke()
                     },
                     onSeekFinished = {
+                        exoPlayer.setSeekParameters(SeekParameters.EXACT)
                         exoPlayer.seekTo(position)
                         seeking = false
                         poke()
@@ -557,32 +691,69 @@ private fun formatSpeed(speed: Float): String = String.format(Locale.US, "%.2f",
 
 /**
  * স্ক্রিনের অর্ধেক অংশের touch হ্যান্ডলার।
- * Tap = কন্ট্রোল দেখানো/লুকানো, Double tap = seek, Vertical drag = brightness/volume।
+ * Tap = কন্ট্রোল দেখানো/লুকানো, Double tap = skip, চেপে ধরা = 2x,
+ * Vertical drag = brightness/volume (কিনারা থেকে শুরু হলে নয়)।
+ * outerLeft = এই অংশের বাইরের কিনারা স্ক্রিনের বাঁ দিকে (না হলে ডান দিকে)।
  */
 @Composable
 private fun RowScope.GestureZone(
     locked: Boolean,
+    outerLeft: Boolean,
     onTap: () -> Unit,
     onDoubleTap: () -> Unit,
+    onHoldStart: () -> Unit,
+    onHoldEnd: () -> Unit,
     onVerticalDrag: (Float) -> Unit
 ) {
+    val currentTap by rememberUpdatedState(onTap)
+    val currentDoubleTap by rememberUpdatedState(onDoubleTap)
+    val currentHoldStart by rememberUpdatedState(onHoldStart)
+    val currentHoldEnd by rememberUpdatedState(onHoldEnd)
+    val currentDrag by rememberUpdatedState(onVerticalDrag)
+
     Box(
         Modifier
             .weight(1f)
             .fillMaxHeight()
             .pointerInput(locked) {
                 detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = { if (!locked) onDoubleTap() }
+                    // আঙুল ওঠালে বা বাতিল হলে 2x বন্ধ (ধরা না থাকলে কিছুই হয় না)
+                    onPress = {
+                        if (!locked) {
+                            tryAwaitRelease()
+                            currentHoldEnd()
+                        }
+                    },
+                    onLongPress = { if (!locked) currentHoldStart() },
+                    onTap = { currentTap() },
+                    onDoubleTap = { if (!locked) currentDoubleTap() }
                 )
             }
             .pointerInput(locked) {
                 if (!locked) {
+                    // উপর/নিচ ও পাশের কিনারা সিস্টেমের swipe-এর জায়গা (সময়/চার্জ, Home, Back)
+                    val sideEdge = 28.dp.toPx()
+                    val verticalEdge = 56.dp.toPx()
+                    var allowed = true
                     detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            val nearTopOrBottom =
+                                offset.y < verticalEdge || offset.y > size.height - verticalEdge
+                            val nearSide = if (outerLeft) {
+                                offset.x < sideEdge
+                            } else {
+                                offset.x > size.width - sideEdge
+                            }
+                            allowed = !(nearTopOrBottom || nearSide)
+                        },
+                        onDragEnd = { allowed = true },
+                        onDragCancel = { allowed = true },
                         onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            // উপরে টানলে বাড়বে, নিচে টানলে কমবে
-                            onVerticalDrag(-dragAmount / size.height)
+                            if (allowed) {
+                                change.consume()
+                                // উপরে টানলে বাড়বে, নিচে টানলে কমবে
+                                currentDrag(-dragAmount / size.height)
+                            }
                         }
                     )
                 }

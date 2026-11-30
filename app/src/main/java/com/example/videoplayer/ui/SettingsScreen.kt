@@ -196,7 +196,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SectionTitle(text: String) {
+internal fun SectionTitle(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleSmall,
@@ -206,7 +206,7 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun <T> ChoiceRow(
+internal fun <T> ChoiceRow(
     options: List<T>,
     perRow: Int,
     label: (T) -> String,
@@ -244,7 +244,7 @@ private fun <T> ChoiceRow(
 // ---------- Color picker ----------
 
 @Composable
-private fun ColorPickerDialog(
+internal fun ColorPickerDialog(
     initial: Color,
     onConfirm: (Color) -> Unit,
     onDismiss: () -> Unit
@@ -377,7 +377,7 @@ private fun HueWheel(hue: Float, onHue: (Float) -> Unit) {
 }
 
 /** রঙকে #RRGGBB আকারে লেখে। */
-private fun hexOf(color: Color): String =
+internal fun hexOf(color: Color): String =
     "#%06X".format(color.toArgb() and 0xFFFFFF)
 
 /** কেন্দ্রের সাপেক্ষে একটি বিন্দুর কোণ থেকে hue (0–360) বের করে। */

@@ -61,6 +61,10 @@ import com.example.videoplayer.ui.LocalAppStyle
 import com.example.videoplayer.ui.LocalFirstInstallSec
 import com.example.videoplayer.ui.loadFirstInstallSec
 import com.example.videoplayer.ui.LibraryScreen
+import com.example.videoplayer.ui.FIRST_RUN_THEME
+import com.example.videoplayer.ui.WelcomeDialog
+import com.example.videoplayer.ui.isSetupDone
+import com.example.videoplayer.ui.markSetupDone
 import com.example.videoplayer.ui.PermissionScreen
 import com.example.videoplayer.ui.PlayerScreen
 import com.example.videoplayer.ui.SettingsScreen
@@ -142,7 +146,8 @@ fun AppRoot(initialUri: String?) {
     val themeStore = remember { ThemeStore(context) }
     var theme by remember {
         mutableStateOf(
-            themeStore.load().let { loaded ->
+            // একদম নতুন ইনস্টলে ডিফল্ট: AMOLED Dark, #00FFF4, Liquid Glass
+            (if (themeStore.hasSaved()) themeStore.load() else FIRST_RUN_THEME).let { loaded ->
                 // আগে ক্র্যাশ হয়ে থাকলে Liquid Glass বন্ধ করা হয়, যাতে অ্যাপ বারবার আটকে না যায়
                 if (loaded.style == ThemeStyle.GLASS && CrashLog.read(context) != null) {
                     loaded.copy(style = ThemeStyle.BALANCE).also { themeStore.save(it) }
@@ -152,6 +157,8 @@ fun AppRoot(initialUri: String?) {
             }
         )
     }
+    // প্রথমবার খোলার Setup popup (একবারই)
+    var showSetup by remember { mutableStateOf(!isSetupDone(context)) }
     val systemDark = isSystemInDarkTheme()
     val darkNow = when (theme.mode) {
         ThemeMode.SYSTEM -> systemDark
@@ -315,6 +322,21 @@ fun AppRoot(initialUri: String?) {
                                 themeStore.save(it)
                             },
                             onBack = { settingsOpen = false }
+                        )
+                    }
+
+                    if (showSetup) {
+                        WelcomeDialog(
+                            settings = theme,
+                            onChange = {
+                                theme = it
+                                themeStore.save(it)
+                            },
+                            onContinue = {
+                                themeStore.save(theme)
+                                markSetupDone(context)
+                                showSetup = false
+                            }
                         )
                     }
 

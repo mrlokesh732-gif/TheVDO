@@ -34,6 +34,13 @@ data class ThemeSettings(
     val accentArgb: Int
 )
 
+/** একদম নতুন ইনস্টলের ডিফল্ট: AMOLED Dark, Accent #00FFF4, Liquid Glass। */
+val FIRST_RUN_THEME = ThemeSettings(
+    mode = ThemeMode.AMOLED,
+    style = ThemeStyle.GLASS,
+    accentArgb = 0xFF00FFF4.toInt()
+)
+
 /** স্টাইল অনুযায়ী কোণের গোলাইয়ের মাপ ও উপরের বারের স্বচ্ছতা। */
 data class AppStyle(
     val cornerDp: Int,
@@ -113,6 +120,9 @@ class ThemeStore(context: Context) {
         style = ThemeStyle.entries.getOrElse(prefs.getInt("style", 0)) { ThemeStyle.NORMAL },
         accentArgb = prefs.getInt("accent", DEFAULT_ACCENT)
     )
+
+    /** আগে কখনো থিম সেভ করা হয়েছে কি না (নতুন ইনস্টলে false)। */
+    fun hasSaved(): Boolean = prefs.contains("mode")
 
     fun save(settings: ThemeSettings) {
         prefs.edit()

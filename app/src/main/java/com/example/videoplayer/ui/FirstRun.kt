@@ -18,3 +18,13 @@ fun loadFirstInstallSec(context: Context): Long {
     prefs.edit().putLong("first_launch_sec", now).apply()
     return now
 }
+
+/** প্রথমবারের Setup popup আগে দেখানো হয়েছে কি না। */
+fun isSetupDone(context: Context): Boolean =
+    context.getSharedPreferences("app_meta", Context.MODE_PRIVATE).getBoolean("setup_done", false)
+
+/** Continue চাপার পরে ডাকা হয়; এরপর popup আর দেখা যায় না। */
+fun markSetupDone(context: Context) {
+    context.getSharedPreferences("app_meta", Context.MODE_PRIVATE)
+        .edit().putBoolean("setup_done", true).apply()
+}
