@@ -1,12 +1,7 @@
 package com.example.videoplayer.ui
 
-import android.content.Context
 import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
-import android.util.LruCache
-import android.util.Size
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -59,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -68,9 +62,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.videoplayer.data.PlayStatus
 import com.example.videoplayer.data.PlaybackInfo
+import com.example.videoplayer.data.ThumbnailLoader
 import com.example.videoplayer.data.VideoItem
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -486,59 +479,19 @@ fun PermissionScreen(onRequest: () -> Unit) {
 // ---------- Helpers ----------
 
 /**
- * থাম্বনেইল মেমোরিতে রাখা হয়। একবার লোড হলে ফোল্ডার আবার খুললে সাথে সাথে দেখায়।
- * সাইজ সীমা: ডিভাইসের মেমোরির প্রায় ১/৮ অংশ।
+ * থাম্বনেইল ThumbnailLoader থেকে আসে (ক্যাশ, de-dup, সীমিত ডিকোড, cancel সব সেখানে)।
+ * সারি স্ক্রিন থেকে সরে গেলে produceState বাতিল হয় এবং অপেক্ষারত অনুরোধ বাদ পড়ে।
+ * লোড না হওয়া পর্যন্ত Thumbnail-এর কালো পটভূমি দেখা যায়।
  */
-private object ThumbCache {
-    private val cache = object : LruCache<String, ImageBitmap>(
-        (Runtime.getRuntime().maxMemory() / 8 / 1024).toInt()
-    ) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int =
-            (value.width * value.height * 4 / 1024).coerceAtLeast(1)
-    }
-
-    fun get(key: String): ImageBitmap? = cache.get(key)
-
-    fun put(key: String, value: ImageBitmap) {
-        cache.put(key, value)
-    }
-}
-
-/**
- * ভিডিওর প্রথম ফ্রেম থেকে ছোট থাম্বনেইল।
- * Android 10+ এ সিস্টেমের দ্রুত থাম্বনেইল ব্যবহার হয়; পুরোনোতে ফ্রেম তোলা হয়।
- */
-private fun loadThumb(context: Context, uri: Uri): ImageBitmap? = try {
-    val bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= 29) {
-        context.contentResolver.loadThumbnail(uri, Size(320, 180), null)
-    } else {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(context, uri)
-            retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-        } finally {
-            retriever.release()
-        }
-    }
-    bitmap?.asImageBitmap()
-} catch (e: Exception) {
-    null
-}
-
-/** থাম্বনেইল পটভূমিতে লোড হয়; লোড না হওয়া পর্যন্ত Thumbnail-এর কালো পটভূমি দেখা যায়। */
 @Composable
 private fun ThumbImage(uri: Uri, modifier: Modifier) {
     val context = LocalContext.current
-    val key = uri.toString()
-    val bitmap by produceState<ImageBitmap?>(initialValue = ThumbCache.get(key), key1 = key) {
-        if (value == null) {
-            val loaded = withContext(Dispatchers.IO) { loadThumb(context, uri) }
-            if (loaded != null) ThumbCache.put(key, loaded)
-            value = loaded
-        }
+    val bitmap by produceState<Bitmap?>(initialValue = ThumbnailLoader.peek(uri), key1 = uri) {
+        if (value == null) value = ThumbnailLoader.load(context, uri)
     }
-    val image = bitmap
-    if (image != null) {
+    val bmp = bitmap
+    if (bmp != null) {
+        val image = remember(bmp) { bmp.asImageBitmap() }
         Image(
             bitmap = image,
             contentDescription = null,
