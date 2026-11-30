@@ -38,6 +38,24 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // APK-তে dependency-র মেটাডেটা ব্লক লাগে না (সাইজ সামান্য কম; অ্যাপ আচরণ একই)
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    // লাইব্রেরির অপ্রয়োজনীয় লাইসেন্স/নোটিস ফাইল APK-তে নেওয়া হয় না
+    packaging {
+        resources {
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/DEPENDENCIES",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*"
+            )
+        }
+    }
 }
 
 dependencies {
