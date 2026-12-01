@@ -76,10 +76,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import androidx.compose.runtime.SideEffect
 import com.example.videoplayer.data.BatterySaverStore
 import com.example.videoplayer.data.PowerMode
 import android.database.ContentObserver
