@@ -74,6 +74,14 @@ import com.example.videoplayer.ui.appStyleFor
 import com.example.videoplayer.ui.buildColorScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import androidx.compose.runtime.SideEffect
+import com.example.videoplayer.data.BatterySaverStore
+import com.example.videoplayer.data.PowerMode
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
@@ -167,6 +175,77 @@ fun AppRoot(initialUri: String?) {
     var playlist by remember { mutableStateOf<List<String>>(emptyList()) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
 
+    // ---------- Battery Saver (অ্যাপের নিজস্ব; সিস্টেম সেটিং বদলানো হয় না) ----------
+    val batteryStore = remember { BatterySaverStore(context) }
+    var battery by remember { mutableStateOf(batteryStore.load()) }
+    var autoSaverActive by remember { mutableStateOf(false) }
+    // ব্যবহারকারী "Restore normal" চাপলে ব্যাটারি আবার ফেরা পর্যন্ত অটো চালু হবে না
+    val autoSuppressed = remember { booleanArrayOf(false) }
+    val saverOn = battery.enabled || autoSaverActive
+    SideEffect { PowerMode.saver = saverOn }
+
+    // ব্যাটারি লেভেল: polling নয়, সিস্টেমের broadcast; শুধু অ্যাপ স্ক্রিনে থাকলে ও Auto চালু থাকলে
+    DisposableEffect(lifecycleOwner, battery.auto, battery.threshold, battery.autoRestore) {
+        if (!battery.auto) {
+            autoSaverActive = false
+            autoSuppressed[0] = false
+            return@DisposableEffect onDispose { }
+        }
+        val threshold = battery.threshold
+        val restore = battery.autoRestore
+
+        fun evaluate(intent: Intent?) {
+            if (intent == null) return
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level < 0 || scale <= 0) return // তথ্য নেই: কিছু করা হয় না
+            val percent = level * 100 / scale
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            if (percent <= threshold && !charging) {
+                if (!autoSuppressed[0]) autoSaverActive = true
+            } else if (charging || percent >= threshold + 5) {
+                autoSuppressed[0] = false
+                if (restore) autoSaverActive = false
+            }
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) = evaluate(intent)
+        }
+        var registered = false
+        fun stopListening() {
+            if (!registered) return
+            registered = false
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START && !registered) {
+                registered = true
+                // sticky broadcast: নিবন্ধনের সাথে সাথে বর্তমান লেভেল পাওয়া যায়
+                evaluate(
+                    ContextCompat.registerReceiver(
+                        context,
+                        receiver,
+                        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                        ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
+                )
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                stopListening()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            stopListening()
+        }
+    }
+
     // থিম পছন্দ: ফোনে সংরক্ষিত, পরিবর্তন হলে সাথে সাথে সেভ হয়
     val themeStore = remember { ThemeStore(context) }
     var theme by remember {
@@ -240,7 +319,7 @@ fun AppRoot(initialUri: String?) {
     // অ্যাপ স্ক্রিনে না থাকলে ফিরে আসা পর্যন্ত অপেক্ষা
     LaunchedEffect(mediaChangeTick) {
         if (mediaChangeTick > 0) {
-            delay(700)
+            delay(if (PowerMode.saver) 5_000L else 700L)
             lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
             refreshTick++
         }
@@ -266,6 +345,7 @@ fun AppRoot(initialUri: String?) {
     // নতুন ফোল্ডার/প্লেলিস্টে গেলে আগের মাপার কাজ বাতিল (যা মাপা হয়েছে তা সেভ থাকে)
     val prefetchJob = remember { arrayOfNulls<Job>(1) }
     fun startPrefetch(list: List<VideoItem>) {
+        if (PowerMode.saver) return // Battery Saver: আগে-থেকে মাপা বন্ধ, শুধু খোলার সময় মাপা হবে
         prefetchJob[0]?.cancel()
         prefetchJob[0] = scope.launch { shapeCache.prefetch(list) }
     }
@@ -388,6 +468,16 @@ fun AppRoot(initialUri: String?) {
                             onChange = {
                                 theme = it
                                 themeStore.save(it)
+                            },
+                            battery = battery,
+                            autoSaverActive = autoSaverActive,
+                            onBatteryChange = {
+                                battery = it
+                                batteryStore.save(it)
+                            },
+                            onRestoreNormal = {
+                                autoSaverActive = false
+                                autoSuppressed[0] = true
                             },
                             onBack = { settingsOpen = false }
                         )

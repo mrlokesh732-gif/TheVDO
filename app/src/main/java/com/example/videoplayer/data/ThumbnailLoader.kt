@@ -49,6 +49,9 @@ object ThumbnailLoader {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val permits = Semaphore(if (Build.VERSION.SDK_INT >= 29) 4 else 2)
 
+    // Battery Saver চালু থাকলে একবারে একটিই ডিকোড
+    private val saverPermits = Semaphore(1)
+
     private class Request(val job: Deferred<Bitmap?>, val signal: CancellationSignal) {
         var waiters = 0
     }
@@ -100,7 +103,8 @@ object ThumbnailLoader {
     private fun newRequest(appContext: Context, uri: Uri, key: String): Request {
         val signal = CancellationSignal()
         val job = scope.async(start = CoroutineStart.LAZY) {
-            permits.withPermit { decode(appContext, uri, key, signal) }
+            val gate = if (PowerMode.saver) saverPermits else permits
+            gate.withPermit { decode(appContext, uri, key, signal) }
         }
         val request = Request(job, signal)
         job.invokeOnCompletion {

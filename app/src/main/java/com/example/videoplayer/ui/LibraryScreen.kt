@@ -7,6 +7,8 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
+import com.example.videoplayer.data.PowerMode
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -98,9 +100,17 @@ enum class SortKey(val label: String) {
 }
 
 // প্রতি সারিতে নতুন animation spec বানানো এড়াতে একবারই তৈরি
-private val ItemFadeIn: FiniteAnimationSpec<Float> = smoothTween(250)
-private val ItemPlacement: FiniteAnimationSpec<IntOffset> = smoothTween(300)
-private val ItemFadeOut: FiniteAnimationSpec<Float> = smoothTween(200)
+private val NormalFadeIn: FiniteAnimationSpec<Float> = smoothTween(250)
+private val NormalPlacement: FiniteAnimationSpec<IntOffset> = smoothTween(300)
+private val NormalFadeOut: FiniteAnimationSpec<Float> = smoothTween(200)
+
+// Battery Saver চালু থাকলে সারির animation ছাড়াই বদলায়
+private val ItemFadeIn: FiniteAnimationSpec<Float>
+    get() = if (PowerMode.saver) snap() else NormalFadeIn
+private val ItemPlacement: FiniteAnimationSpec<IntOffset>
+    get() = if (PowerMode.saver) snap() else NormalPlacement
+private val ItemFadeOut: FiniteAnimationSpec<Float>
+    get() = if (PowerMode.saver) snap() else NormalFadeOut
 
 // তথ্য না থাকলে প্রতিবার নতুন PlaybackInfo না বানিয়ে এটিই ব্যবহার হয়
 private val EmptyPlaybackInfo = PlaybackInfo(0L, false, 0L)

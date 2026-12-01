@@ -28,11 +28,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import com.example.videoplayer.data.BatterySaverSettings
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +61,10 @@ import kotlin.math.sin
 fun SettingsScreen(
     settings: ThemeSettings,
     onChange: (ThemeSettings) -> Unit,
+    battery: BatterySaverSettings,
+    autoSaverActive: Boolean,
+    onBatteryChange: (BatterySaverSettings) -> Unit,
+    onRestoreNormal: () -> Unit,
     onBack: () -> Unit
 ) {
     var showPicker by remember { mutableStateOf(false) }
@@ -134,6 +140,62 @@ fun SettingsScreen(
                 onSelect = { onChange(settings.copy(style = it)) }
             )
 
+            SectionTitle("Battery Saver")
+            SwitchRow(
+                title = "Battery Saver",
+                description = "Fewer animations and less background work. Video quality and playback are not changed.",
+                checked = battery.enabled,
+                onCheckedChange = { onBatteryChange(battery.copy(enabled = it)) }
+            )
+            Text(
+                text = when {
+                    battery.enabled -> "Status: On"
+                    autoSaverActive -> "Status: On (low battery)"
+                    else -> "Status: Normal mode"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            SwitchRow(
+                title = "Automatic Battery Saver",
+                description = "Turn on by itself when the battery is low.",
+                checked = battery.auto,
+                onCheckedChange = { onBatteryChange(battery.copy(auto = it)) }
+            )
+            if (battery.auto) {
+                var sliderValue by remember(battery.threshold) {
+                    mutableFloatStateOf(battery.threshold.toFloat())
+                }
+                Text(
+                    text = "Turn on at ${sliderValue.toInt()}% battery",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = sliderValue,
+                    onValueChange = { sliderValue = it },
+                    onValueChangeFinished = {
+                        onBatteryChange(battery.copy(threshold = sliderValue.toInt()))
+                    },
+                    valueRange = BatterySaverSettings.MIN_THRESHOLD.toFloat()..
+                        BatterySaverSettings.MAX_THRESHOLD.toFloat(),
+                    steps = (BatterySaverSettings.MAX_THRESHOLD - BatterySaverSettings.MIN_THRESHOLD) / 5 - 1
+                )
+                SwitchRow(
+                    title = "Restore normal mode automatically",
+                    description = "Turn Battery Saver off when the battery recovers or the phone is charging.",
+                    checked = battery.autoRestore,
+                    onCheckedChange = { onBatteryChange(battery.copy(autoRestore = it)) }
+                )
+            }
+            if (autoSaverActive && !battery.enabled) {
+                Button(
+                    onClick = onRestoreNormal,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    Text("Restore normal mode")
+                }
+            }
+
             crashReport?.let {
                 SectionTitle("Last crash")
                 Row(
@@ -192,6 +254,32 @@ fun SettingsScreen(
             },
             onDismiss = { showPicker = false }
         )
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

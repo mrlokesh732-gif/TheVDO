@@ -98,6 +98,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.videoplayer.data.PowerMode
 import com.example.videoplayer.data.ResumeStore
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -190,6 +191,8 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
     var skipTick by remember { mutableIntStateOf(0) }
     var lastSkipAt by remember { mutableLongStateOf(0L) }
     var resizeIndex by remember { mutableIntStateOf(0) }
+    // স্ক্রিন জাগিয়ে রাখা: চলার সময় সবসময়, থামালে ৩০ সেকেন্ড পর ছেড়ে দেয় (স্বাভাবিক স্ক্রিন-অফ চলবে)
+    var keepAwake by remember { mutableStateOf(true) }
     var indicator by remember { mutableStateOf<String?>(null) }
     var indicatorText by remember { mutableStateOf("") }
     var currentIndex by remember { mutableIntStateOf(safeStart) }
@@ -423,14 +426,23 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
             if (!seeking) position = exoPlayer.currentPosition
             duration = exoPlayer.duration.coerceAtLeast(0L)
             // থামানো অবস্থায় অবস্থান প্রায় বদলায় না; seek হলে listener সাথে সাথে আপডেট করে
-            delay(if (isPlaying) 250L else 500L)
+            delay(if (isPlaying && !PowerMode.saver) 250L else 500L)
         }
     }
 
-    // চলার সময় প্রতি ১৫ সেকেন্ডে পজিশন সেভ: অ্যাপ হঠাৎ বন্ধ হলেও কাছাকাছি জায়গা থেকে শুরু হবে
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            keepAwake = true
+        } else {
+            delay(30_000)
+            keepAwake = false
+        }
+    }
+
+    // চলার সময় নিয়মিত পজিশন সেভ (Battery Saver-এ কম ঘন ঘন): অ্যাপ হঠাৎ বন্ধ হলেও কাছাকাছি জায়গা থেকে শুরু হবে
     LaunchedEffect(isPlaying) {
         while (isPlaying) {
-            delay(15_000)
+            delay(if (PowerMode.saver) 30_000L else 15_000L)
             saveCurrent(touchLast = false)
         }
     }
@@ -526,11 +538,13 @@ fun PlayerScreen(items: List<PlayItem>, startIndex: Int, onBack: () -> Unit) {
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
-                    keepScreenOn = true
                     player = exoPlayer
                 }
             },
-            update = { view -> view.resizeMode = RESIZE_MODES[resizeIndex].first },
+            update = { view ->
+                view.resizeMode = RESIZE_MODES[resizeIndex].first
+                view.keepScreenOn = keepAwake
+            },
             // স্ক্রিন ছাড়লে view থেকে player সরানো: surface ও listener ঝুলে থাকে না
             onRelease = { view -> view.player = null }
         )
